@@ -455,6 +455,7 @@ namespace search
                 catch (Exception ex)
                 {
                     Model.Status = L.Format("ProgramStartFailed", executable, ex.Message);
+                    await MessageDialog.Show(this, Model.Status, L.Text("Error"), MessageDialogButtons.Ok, MessageDialogIcon.Error);
                 }
                 return;
             }

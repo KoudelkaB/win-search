@@ -579,6 +579,7 @@ namespace search
                     ? L.Format(permanently ? "DeletedPermanently" : "Recycled", itemDescription)
                     : CompletedWithErrors(outcome.Errors))
                 + (archiveItems > 0 ? " · " + L.Format("ArchiveItemsNotDeleted", archiveItems) : "");
+            await ReportErrors(L.Text(permanently ? "PermanentDelete" : "Recycle"), outcome.Errors);
         }
 
         sealed class DeleteProgressObservation
@@ -944,11 +945,12 @@ namespace search
                             catch (Exception ex)
                             {
                                 $"set time on '{n.FullName}' failed {ex}".Debug();
-                                timeErrors.Add(ex.Message);
+                                timeErrors.Add(Models.Extensions.Naming(ex.Message, n.FullName));
                             }
                         Model.Status = timeErrors.Count > 0
                             ? CompletedWithErrors(timeErrors)
                             : L.Text("TimeChanged");
+                        await ReportErrors(L.Text("Error"), timeErrors);
                         return;
                     }
             }
@@ -994,6 +996,7 @@ namespace search
                 if (x.FullName != dest) errors.AddRange(x.FullName.UniversalCopyOrMove(dest, overwrite, true));
             }
             Model.Status = errors.Count > 0 ? CompletedWithErrors(errors) : L.Text("RenameDone");
+            await ReportErrors(L.Text("Rename"), errors);
         }
 
         /// <summary>
@@ -1338,6 +1341,7 @@ namespace search
             Model.Status = errors.Count == 0
                 ? L.Format("CreatedItem", name)
                 : CompletedWithErrors(errors);
+            _ = ReportErrors(L.Text("Error"), errors);
         }
 
         #endregion
@@ -1595,6 +1599,8 @@ namespace search
                     : skipped > 0
                         ? L.Format("TransferSkipped", skipped)
                         : L.Format("TransferDone", transferDescription));
+            //A cancelled transfer reports what failed before the cancel too
+            await ReportErrors(actionName, errors);
             return !cancelled && errors.Count == 0 && skipped == 0;
         }
 
@@ -1608,6 +1614,27 @@ namespace search
         /// <summary>The status of an operation that left some items undone</summary>
         static string CompletedWithErrors(IReadOnlyCollection<string> errors)
             => L.Format("CompletedWithErrors", errors.Count, string.Join(", ", errors));
+
+        /// <summary>The most errors the dialog lists - the status keeps them all</summary>
+        internal const int ReportedErrors = 10;
+
+        /// <summary>
+        /// One dialog, after the operation, for everything it left undone - whether a mouse or
+        /// a key sequence started it. The status line alone went unnoticed: a drop confirmed
+        /// with Overwrite onto a workbook open in Excel looked done, the old file stayed.
+        /// </summary>
+        Task ReportErrors(string caption, IReadOnlyCollection<string> errors) => errors.Count == 0
+            ? Task.CompletedTask
+            : MessageDialog.Show(this, ErrorReport(errors), caption, MessageDialogButtons.Ok, MessageDialogIcon.Error);
+
+        /// <summary>"Completed with errors (12):" and the first errors, one per line</summary>
+        internal static string ErrorReport(IReadOnlyCollection<string> errors)
+        {
+            var listed = errors.Take(ReportedErrors).ToList();
+            if (errors.Count > ReportedErrors) listed.Add("…");
+            return L.Format("CompletedWithErrors", errors.Count,
+                Environment.NewLine + string.Join(Environment.NewLine, listed));
+        }
 
         //Ends the localized "… to 2 folder(s):" prompt (French sets a space before the colon)
         static readonly char[] TrailingColon = { ':', '：', ' ', ' ' };
@@ -1687,10 +1714,26 @@ namespace search
             var e = arg.GetEnumerator();
             bool call7zip = e.MoveNext() && e.Current == Key.NumPad7;
 
+            var archives = nodes.ToArray();
             var extracted = new List<INode>();
-            await foreach (var item in Model.UnZip(call7zip, nodes.ToArray()))
-                extracted.Add(item);
+            var errors = new List<string>();
+            try
+            {
+                await foreach (var item in Model.UnZip(call7zip, archives))
+                    extracted.Add(item);
+            }
+            catch (Exception ex) { errors.Add(ex.Message); }
             SelectNodes(extracted);
+            //An archive that could not be extracted yields no folder - and said nothing at all.
+            //Each one extracts into a new folder named after it: "<archive>_", "<archive>_0", …
+            //(After an exception the archives not yet awaited may be extracted all the same.)
+            if (errors.Count == 0)
+                errors.AddRange(archives
+                    .Where(a => !extracted.Any(x => x.FullName.StartsWith(a.FullName + "_", PathText.Comparison)))
+                    .Select(a => L.Format("UnzipFailed", a.FullName)));
+            if (errors.Count == 0) return;
+            Model.Status = CompletedWithErrors(errors);
+            await ReportErrors(L.Text("Error"), errors);
         }
 
         async Task Zip(IEnumerable<INode> nodes, IEnumerable<Key> arg, bool seven = false)
@@ -1714,11 +1757,13 @@ namespace search
             catch (Exception ex)
             {
                 Model.Status = L.Format("ZipFailed", ex.Message);
+                await MessageDialog.Show(this, Model.Status, L.Text("Error"), MessageDialogButtons.Ok, MessageDialogIcon.Error);
                 return;
             }
             if (zip == null)
             {
                 Model.Status = L.Format("ZipFailed", L.Text("Unknown"));
+                await MessageDialog.Show(this, Model.Status, L.Text("Error"), MessageDialogButtons.Ok, MessageDialogIcon.Error);
                 return;
             }
             filesView.SelectedItem = zip;

@@ -120,6 +120,7 @@ Aprirli comunque?</value></data>
   <data name="TransferDone" xml:space="preserve"><value>Completato: {0}</value></data>
   <data name="Zipping" xml:space="preserve"><value>Compressione: {0}</value></data>
   <data name="ZipFailed" xml:space="preserve"><value>Compressione non riuscita: {0}</value></data>
+  <data name="UnzipFailed" xml:space="preserve"><value>Estrazione non riuscita: {0}</value></data>
   <data name="FileOperation" xml:space="preserve"><value>Operazione sui file</value></data>
   <data name="Preparing" xml:space="preserve"><value>Preparazione…</value></data>
   <data name="ProgressCompleted" xml:space="preserve"><value>Completato: {0} di {1}</value></data>

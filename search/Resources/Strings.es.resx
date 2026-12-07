@@ -120,6 +120,7 @@ Tamaño total: {1}
   <data name="TransferDone" xml:space="preserve"><value>Completado: {0}</value></data>
   <data name="Zipping" xml:space="preserve"><value>Comprimiendo: {0}</value></data>
   <data name="ZipFailed" xml:space="preserve"><value>Error al comprimir: {0}</value></data>
+  <data name="UnzipFailed" xml:space="preserve"><value>Error al descomprimir: {0}</value></data>
   <data name="FileOperation" xml:space="preserve"><value>Operación de archivos</value></data>
   <data name="Preparing" xml:space="preserve"><value>Preparando…</value></data>
   <data name="ProgressCompleted" xml:space="preserve"><value>Completado: {0} de {1}</value></data>

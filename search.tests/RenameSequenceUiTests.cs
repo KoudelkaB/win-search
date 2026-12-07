@@ -93,6 +93,11 @@ namespace search.Tests
 
             F2(scene, Parse("n b"));
             Assert.NotEqual(L.Text("RenameDone"), scene.Status);
+            //Refused - and said so in a dialog, not only in the status
+            var error = await scene.Dialog<MessageDialog>();
+            Assert.Contains(scene.File, UiScene.Message(error));
+            scene.Click(error, "OK");
+            await scene.Until(() => !error.IsVisible);
             Assert.Equal("content", File.ReadAllText(scene.File));
             Assert.Equal("other", File.ReadAllText(scene.Other));
 

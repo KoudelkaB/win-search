@@ -120,6 +120,7 @@
   <data name="TransferDone" xml:space="preserve"><value>완료됨: {0}</value></data>
   <data name="Zipping" xml:space="preserve"><value>압축 중: {0}</value></data>
   <data name="ZipFailed" xml:space="preserve"><value>압축 실패: {0}</value></data>
+  <data name="UnzipFailed" xml:space="preserve"><value>압축 해제 실패: {0}</value></data>
   <data name="FileOperation" xml:space="preserve"><value>파일 작업</value></data>
   <data name="Preparing" xml:space="preserve"><value>준비 중…</value></data>
   <data name="ProgressCompleted" xml:space="preserve"><value>완료: {0} / {1}</value></data>

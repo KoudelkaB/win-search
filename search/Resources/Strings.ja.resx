@@ -120,6 +120,7 @@
   <data name="TransferDone" xml:space="preserve"><value>完了: {0}</value></data>
   <data name="Zipping" xml:space="preserve"><value>圧縮中: {0}</value></data>
   <data name="ZipFailed" xml:space="preserve"><value>圧縮に失敗しました: {0}</value></data>
+  <data name="UnzipFailed" xml:space="preserve"><value>展開に失敗しました: {0}</value></data>
   <data name="FileOperation" xml:space="preserve"><value>ファイル操作</value></data>
   <data name="Preparing" xml:space="preserve"><value>準備中…</value></data>
   <data name="ProgressCompleted" xml:space="preserve"><value>完了: {0} / {1}</value></data>

@@ -379,7 +379,11 @@ namespace search
         {
             if (target == null) return;
             try { target.Path.Open(); }
-            catch (Exception ex) { Model.Status = L.Format("OpenTargetFailed", ex.Message); }
+            catch (Exception ex)
+            {
+                Model.Status = L.Format("OpenTargetFailed", ex.Message);
+                _ = MessageDialog.Show(this, Model.Status, L.Text("Error"), MessageDialogButtons.Ok, MessageDialogIcon.Error);
+            }
         }
 
         // The two big drop zones are only shown while a drag is in progress: pinned for the
@@ -676,6 +680,8 @@ namespace search
                 try { StartProgramWith(executable.Path, sources); }
                 catch (Exception ex) { errors.Add($"{executable.Path}: {ex.Message}"); }
             }
+            //The folder transfer reports its own errors - the dialog here is for the archives and programs
+            var targetErrors = errors.ToArray();
             if (folders.Length > 0)
             {
                 if (!await TransferPaths(sources, folders.Select(x => x.Path).ToArray(), folderAction.Value, collisionForAll))
@@ -684,6 +690,7 @@ namespace search
             Model.Status = errors.Count == 0
                 ? L.Format("BasketUsed", sourceDescription, targets.Length)
                 : CompletedWithErrors(errors);
+            await ReportErrors(L.Text("Error"), targetErrors);
         }
 
         /// <summary>Start a program with the paths as its arguments, in its own folder</summary>

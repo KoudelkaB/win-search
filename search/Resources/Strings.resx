@@ -274,6 +274,7 @@ Open them anyway?</value></data>
   <data name="TransferDone" xml:space="preserve"><value>Completed: {0}</value></data>
   <data name="Zipping" xml:space="preserve"><value>Compressing: {0}</value></data>
   <data name="ZipFailed" xml:space="preserve"><value>Compression failed: {0}</value></data>
+  <data name="UnzipFailed" xml:space="preserve"><value>Extraction failed: {0}</value></data>
   <data name="FileOperation" xml:space="preserve"><value>File operation</value></data>
   <data name="Preparing" xml:space="preserve"><value>Preparing…</value></data>
   <data name="ProgressCompleted" xml:space="preserve"><value>Completed: {0} of {1}</value></data>

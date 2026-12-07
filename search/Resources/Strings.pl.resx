@@ -120,6 +120,7 @@ Otworzyć je mimo to?</value></data>
   <data name="TransferDone" xml:space="preserve"><value>Ukończono: {0}</value></data>
   <data name="Zipping" xml:space="preserve"><value>Pakowanie: {0}</value></data>
   <data name="ZipFailed" xml:space="preserve"><value>Pakowanie nie powiodło się: {0}</value></data>
+  <data name="UnzipFailed" xml:space="preserve"><value>Rozpakowanie nie powiodło się: {0}</value></data>
   <data name="FileOperation" xml:space="preserve"><value>Operacja na plikach</value></data>
   <data name="Preparing" xml:space="preserve"><value>Przygotowywanie…</value></data>
   <data name="ProgressCompleted" xml:space="preserve"><value>Ukończono: {0} z {1}</value></data>

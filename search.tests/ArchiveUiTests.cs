@@ -108,10 +108,10 @@ namespace search.Tests
             scene.ClickRow(scene.AddRow(broken));
 
             scene.Keys(Key.U);
-            //Unpacking runs on the thread pool; give it the time it takes for a real archive
-            await Task.Delay(500);
-            scene.Settle();
 
+            //It used to fail without a word
+            var error = await scene.Dialog<MessageDialog>();
+            Assert.Contains(L.Format("UnzipFailed", broken), UiScene.Message(error));
             Assert.False(Directory.Exists(broken + "_"));
         }
 

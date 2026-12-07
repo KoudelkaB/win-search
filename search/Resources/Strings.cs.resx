@@ -133,6 +133,7 @@ Přesto je otevřít?</value></data>
   <data name="TransferDone" xml:space="preserve"><value>Dokončeno: {0}</value></data>
   <data name="Zipping" xml:space="preserve"><value>Komprimování: {0}</value></data>
   <data name="ZipFailed" xml:space="preserve"><value>Komprimace selhala: {0}</value></data>
+  <data name="UnzipFailed" xml:space="preserve"><value>Rozbalení selhalo: {0}</value></data>
   <data name="FileOperation" xml:space="preserve"><value>Operace se soubory</value></data>
   <data name="Preparing" xml:space="preserve"><value>Příprava…</value></data>
   <data name="ProgressCompleted" xml:space="preserve"><value>Dokončeno: {0} z {1}</value></data>

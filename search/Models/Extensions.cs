@@ -388,13 +388,13 @@ namespace search.Models
                 catch (Exception e)
                 {
                     $"elevated move failed {e}".Debug();
-                    errors.Add(Naming(e.Message, file));
+                    errors.Add(Naming(e.Message, file, dest));
                 }
             }
             catch (Exception e)
             {
                 $"Copy failed {e}".Debug();
-                errors.Add(Naming(e.Message, file));
+                errors.Add(Naming(e.Message, file, dest));
             }
             return errors;
         }
@@ -405,6 +405,16 @@ namespace search.Models
         /// </summary>
         internal static string Naming(string error, string file)
             => error.Contains(file, StringComparison.OrdinalIgnoreCase) ? error : $"{file}: {error}";
+
+        /// <summary>
+        /// The error of a transfer with both its ends unless it names one: a sharing violation
+        /// can be the destination as well - a workbook open in Excel that a move was to
+        /// replace read as if the moved file were the one in use
+        /// </summary>
+        internal static string Naming(string error, string file, string dest)
+            => error.Contains(file, StringComparison.OrdinalIgnoreCase) || error.Contains(dest, StringComparison.OrdinalIgnoreCase)
+                ? error
+                : $"{file} → {dest}: {error}";
 
         static List<string> CopyDirectoryLink(
             DirectoryInfo source,

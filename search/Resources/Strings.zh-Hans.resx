@@ -120,6 +120,7 @@
   <data name="TransferDone" xml:space="preserve"><value>已完成: {0}</value></data>
   <data name="Zipping" xml:space="preserve"><value>正在压缩: {0}</value></data>
   <data name="ZipFailed" xml:space="preserve"><value>压缩失败: {0}</value></data>
+  <data name="UnzipFailed" xml:space="preserve"><value>解压失败: {0}</value></data>
   <data name="FileOperation" xml:space="preserve"><value>文件操作</value></data>
   <data name="Preparing" xml:space="preserve"><value>正在准备…</value></data>
   <data name="ProgressCompleted" xml:space="preserve"><value>已完成: {0} / {1}</value></data>

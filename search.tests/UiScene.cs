@@ -388,6 +388,10 @@ namespace search.Tests
 
         public Task<FileTransferDialog> TransferDialog() => Dialog<FileTransferDialog>();
 
+        /// <summary>The text a message dialog shows</summary>
+        public static string Message(Window dialog) =>
+            dialog.GetVisualDescendants().OfType<SelectableTextBlock>().Single().Text;
+
         /// <summary>Accept the action dialog, which has to offer the expected action</summary>
         public async Task Confirm(FileTransferAction expected)
         {
