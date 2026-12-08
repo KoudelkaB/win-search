@@ -117,8 +117,10 @@ namespace search
         static Process OpenUnix(string name, string args, string workDir, bool elevated)
         {
             if (string.IsNullOrEmpty(workDir)) workDir = null;
+            //A file runs only when it is a program: a video from a memory card often keeps the
+            //execute permission, and running it failed with "Exec format error"
             var isDocument = string.IsNullOrWhiteSpace(args)
-                && (Directory.Exists(name) || File.Exists(name) && !IsUnixExecutable(name));
+                && (Directory.Exists(name) || File.Exists(name) && !Shell.IsProgram(name));
             //pkexec runs programs only: a document as an administrator is the business of the
             //caller (MainWindow.OpenAsRoot), unless this process is root already
             if (isDocument && (!elevated || Program.IsProcessElevated)) return Shell.OpenDefault(name);
@@ -126,16 +128,6 @@ namespace search
             if (elevated && !Program.IsProcessElevated)
                 return Shell.StartElevated(program, args, workDir ?? (isDocument ? Path.GetDirectoryName(name) : null));
             return Shell.Start(program, args, workDir);
-        }
-
-        static bool IsUnixExecutable(string path)
-        {
-            try
-            {
-                return (File.GetUnixFileMode(path)
-                    & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0;
-            }
-            catch { return false; }
         }
 
         /// <summary>

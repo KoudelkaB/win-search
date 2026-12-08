@@ -77,6 +77,45 @@ namespace search.Tests
             }
         }
 
+        /// <summary>
+        /// Enter on a video with the execute permission, as one copied from a memory card often
+        /// is: it opens in its application - run as a program it failed with "Exec format error"
+        /// </summary>
+        [AvaloniaFact]
+        public async Task EnterOnAVideoWithTheExecutePermissionOpensItInItsApplication()
+        {
+            Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows tells a program by its extension");
+            using var scene = await UiScene.Open();
+            var video = Path.Combine(scene.Root, "GX013111.MP4");
+            File.WriteAllBytes(video, new byte[] { 0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6D, 0x70, 0x34, 0x32 });
+            File.SetUnixFileMode(video, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+            var row = scene.AddRow(video);
+            scene.ClickRow(row);
+
+            scene.Keys(Key.Enter);
+
+            await scene.Until(() => scene.Launched.Count > 0);
+            var start = Assert.Single(scene.Launched);
+            Assert.Equal("xdg-open", start.FileName);
+            Assert.Equal(new[] { video }, start.ArgumentList);
+        }
+
+        [AvaloniaFact]
+        public async Task AProgramWithTheExecutePermissionRunsOnEnter()
+        {
+            Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows tells a program by its extension");
+            using var scene = await UiScene.Open();
+            var tool = Program(scene);
+            var row = scene.AddRow(tool);
+            scene.ClickRow(row);
+
+            scene.Keys(Key.Enter);
+
+            await scene.Until(() => scene.Launched.Count > 0);
+            Assert.Equal(tool, Assert.Single(scene.Launched).FileName);
+        }
+
         [AvaloniaFact]
         public async Task TheMenuOpensTheSelection()
         {
