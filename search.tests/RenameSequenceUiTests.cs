@@ -93,9 +93,10 @@ namespace search.Tests
 
             F2(scene, Parse("n b"));
             Assert.NotEqual(L.Text("RenameDone"), scene.Status);
-            //Refused - and said so in a dialog, not only in the status
+            //Refused - and said so in a dialog, not only in the status. It names the name that is
+            //taken: Linux says which file exists, Windows names neither end and both are added
             var error = await scene.Dialog<MessageDialog>();
-            Assert.Contains(scene.File, UiScene.Message(error));
+            Assert.Contains(scene.Other, UiScene.Message(error));
             scene.Click(error, "OK");
             await scene.Until(() => !error.IsVisible);
             Assert.Equal("content", File.ReadAllText(scene.File));
