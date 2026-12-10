@@ -19,6 +19,52 @@ namespace search.Tests
         public void CachedNtfsSizeBecomesBoundedProgressWork(ulong size, long expected)
             => Assert.Equal(expected, MainWindow.SizeAsWork(size));
 
+        /// <summary>
+        /// The clipboard hands a folder over as "/huge/DEV/". Looked up with the slash, the
+        /// indexed folder was not found and a 76 GB copy started with the estimate 1 B.
+        /// </summary>
+        [Fact]
+        public void FolderNamedWithTrailingSeparatorIsEstimatedFromItsIndexedSize()
+        {
+            var root = Path.Combine(Path.GetTempPath(), $"win-search-slash-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(root);
+            var archive = Path.Combine(root, "logs.zip");
+            try
+            {
+                using (var zip = System.IO.Compression.ZipFile.Open(archive, System.IO.Compression.ZipArchiveMode.Create))
+                {
+                    zip.CreateEntry("Logs/");
+                    using (var w = new StreamWriter(zip.CreateEntry("Logs/app.txt").Open())) w.Write("hello");
+                }
+                Assert.True(SearchModel.AddArchive(new FileNode(archive)));
+                var folder = Path.Combine(archive, "Logs");
+
+                foreach (var named in new[] { folder + Path.DirectorySeparatorChar, folder + Path.AltDirectorySeparatorChar })
+                {
+                    var indexed = SearchModel.FindByPath(named);
+                    Assert.Same(SearchModel.FindByPath(folder), indexed);
+                    Assert.Equal(5L, MainWindow.CachedTransferWork(named, indexed));
+                }
+            }
+            finally
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+
+        [Fact]
+        public void ClipboardFolderPathLosesItsTrailingSeparator()
+        {
+            var sep = Path.DirectorySeparatorChar;
+            var folder = Path.Combine(Path.GetTempPath(), "DEV");
+            Assert.Equal(folder, FileClipboard.LocalPath(folder + sep));
+            Assert.Equal(folder, FileClipboard.LocalPath(folder + sep + sep));
+            Assert.Equal(folder, FileClipboard.LocalPath(folder));
+            var bareRoot = Path.GetPathRoot(folder);
+            Assert.Equal(bareRoot, FileClipboard.LocalPath(bareRoot));
+            Assert.Null(FileClipboard.LocalPath(null));
+        }
+
         [Theory]
         [InlineData(FileTransferAction.Copy, "en", "Copy")]
         [InlineData(FileTransferAction.Move, "en", "Move")]

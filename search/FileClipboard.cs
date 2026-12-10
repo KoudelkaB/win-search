@@ -10,6 +10,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Platform.Storage;
+using search.Models;
 
 namespace search
 {
@@ -69,8 +70,17 @@ namespace search
                 if (!OperatingSystem.IsWindows() && await ReadGnomeList(top) is { } gnome) return gnome.Files;
                 return Array.Empty<string>();
             }
-            return items.Select(i => i.TryGetLocalPath()).Where(p => !string.IsNullOrEmpty(p)).ToArray();
+            return items.Select(i => LocalPath(i.TryGetLocalPath())).Where(p => !string.IsNullOrEmpty(p)).ToArray();
         }
+
+        /// <summary>
+        /// A file or folder handed over by the clipboard or a drop, as the index names it.
+        /// A folder comes as "/huge/DEV/" (its URI ends with a slash); the index, the
+        /// progress estimate and the messages know it as "/huge/DEV". A bare root keeps its
+        /// separator.
+        /// </summary>
+        internal static string LocalPath(string path)
+            => string.IsNullOrEmpty(path) ? path : PathText.TrimEndSeparators(path);
 
         /// <summary>True when the clipboard files were cut (pasting them moves)</summary>
         public static async Task<bool> RequestsMove(TopLevel top)
@@ -97,7 +107,7 @@ namespace search
             var lines = Encoding.UTF8.GetString(bytes).Split('\n', StringSplitOptions.RemoveEmptyEntries);
             if (lines.Length == 0) return null;
             var files = lines.Skip(1)
-                .Select(l => Uri.TryCreate(l.Trim(), UriKind.Absolute, out var uri) && uri.IsFile ? uri.LocalPath : null)
+                .Select(l => Uri.TryCreate(l.Trim(), UriKind.Absolute, out var uri) && uri.IsFile ? LocalPath(uri.LocalPath) : null)
                 .Where(p => p != null).ToArray();
             return (lines[0].Trim() == "cut", files);
         }

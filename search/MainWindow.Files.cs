@@ -1639,7 +1639,7 @@ namespace search
         //Ends the localized "… to 2 folder(s):" prompt (French sets a space before the colon)
         static readonly char[] TrailingColon = { ':', '：', ' ', ' ' };
 
-        static long CachedTransferWork(string path, INode indexed)
+        internal static long CachedTransferWork(string path, INode indexed)
         {
             if (indexed != null)
                 return SizeAsWork(indexed.Size);

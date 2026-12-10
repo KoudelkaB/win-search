@@ -4100,12 +4100,19 @@ namespace search.Models
 
         /// <summary>
         /// Node indexed under the path, tolerating the trailing-backslash-less root form ("C:")
+        /// and a folder named with its trailing separator: the clipboard and drops hand a
+        /// folder over as "/huge/DEV/", indexed as "/huge/DEV". Missing it there left a
+        /// 76 GB copy estimated at 1 B - the progress showed "1 B of 1 B" from the start.
         /// </summary>
         internal static INode FindByPath(string path)
         {
             if (string.IsNullOrEmpty(path)) return null;
             if (files.TryGetValue(path, out var n)) return n;
-            return path[^1] != PathText.Sep && files.TryGetValue(path + PathText.Sep, out n) ? n : null;
+            var last = path[^1];
+            if (last != PathText.Sep && last != Path.AltDirectorySeparatorChar)
+                return files.TryGetValue(path + PathText.Sep, out n) ? n : null;
+            var trimmed = PathText.TrimEndSeparators(path);
+            return trimmed.Length != path.Length && files.TryGetValue(trimmed, out n) ? n : null;
         }
 
         /// <summary>

@@ -480,7 +480,7 @@ namespace search
             try
             {
                 return e.DataTransfer?.TryGetFiles() is { } items
-                    ? items.Select(i => i.TryGetLocalPath())
+                    ? items.Select(i => FileClipboard.LocalPath(i.TryGetLocalPath()))
                         .Where(p => !string.IsNullOrEmpty(p) && (File.Exists(p) || Directory.Exists(p)))
                         .Distinct(PathText.Comparer).ToArray()
                     : Array.Empty<string>();
