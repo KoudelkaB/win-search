@@ -6,7 +6,9 @@ using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
+using Avalonia.Input.Raw;
 using Avalonia.Media;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Xunit;
 
@@ -691,6 +693,65 @@ namespace search.Tests
             //One file under two names: a change through one shows through the other
             File.AppendAllText(scene.File, "+more");
             Assert.Equal("content+more", File.ReadAllText(link));
+        }
+
+        /// <summary>
+        /// C on a folder, then V held while L goes down: a symbolic link to the folder, not a
+        /// copy of it. The keys are released in either order - any key still held keeps the
+        /// sequence going - and a long hold delivers V again (the key's auto-repeat) before L.
+        /// </summary>
+        [AvaloniaTheory]
+        [InlineData("L released first")]
+        [InlineData("V released first")]
+        [InlineData("V auto-repeats before L")]
+        public async Task VWithLPastesASymbolicLinkToTheCopiedFolder(string keys)
+        {
+            using var scene = await UiScene.Open();
+            var source = Path.Combine(scene.Root, "DEV");
+            Directory.CreateDirectory(Path.Combine(source, "sub"));
+            File.WriteAllText(Path.Combine(source, "sub", "big.bin"), "payload");
+            var sourceNode = scene.AddRow(source);
+            scene.ClickRow(sourceNode);
+            scene.Keys(Key.C);
+            await scene.Until(() => FileClipboard.LastSetFiles.Count == 1
+                && FileClipboard.GetFiles(scene.Window).GetAwaiter().GetResult().Length == 1);
+
+            scene.ClickRow(scene.FolderNode);
+            Press(scene, Key.V);
+            if (keys == "V auto-repeats before L")
+                for (var repeat = 0; repeat < 20; repeat++) Press(scene, Key.V);
+            Press(scene, Key.L);
+            if (keys == "V released first")
+            {
+                Release(scene, Key.V);
+                Release(scene, Key.L);
+            }
+            else
+            {
+                Release(scene, Key.L);
+                Release(scene, Key.V);
+            }
+            scene.Settle();
+
+            var link = Path.Combine(scene.Folder, "DEV");
+            await scene.Until(() => Directory.Exists(link) && scene.Status.Contains(L.Text("SymbolicLink")));
+            await scene.Idle();
+            Assert.Equal(source, new DirectoryInfo(link).LinkTarget);
+            //Nothing was copied: the content is reached through the link only
+            Assert.Equal("payload", File.ReadAllText(Path.Combine(link, "sub", "big.bin")));
+            Assert.Empty(scene.WebApps); //L did not reach the Log explorer on its own
+        }
+
+        static void Press(UiScene scene, Key key)
+        {
+            scene.Window.KeyPress(key, RawInputModifiers.None, PhysicalKey.None, null);
+            Dispatcher.UIThread.RunJobs();
+        }
+
+        static void Release(UiScene scene, Key key)
+        {
+            scene.Window.KeyRelease(key, RawInputModifiers.None, PhysicalKey.None, null);
+            Dispatcher.UIThread.RunJobs();
         }
 
         static async Task Copy(UiScene scene, Key key)

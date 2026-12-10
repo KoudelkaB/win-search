@@ -222,6 +222,37 @@ namespace search.Tests
             commander.Cancel();
         }
 
+        /// <summary>
+        /// Paste reads its keys only after it has awaited the clipboard. The keys it was given
+        /// were a lazy view of the sequence, which the commander clears as soon as the command
+        /// returns at its first await: on Linux, where the clipboard answers later, V held with
+        /// L pasted a full copy instead of a link (the headless clipboard answered at once).
+        /// </summary>
+        [AvaloniaFact]
+        public void CommandKeepsItsKeysAfterTheSequenceEnds()
+        {
+            System.Collections.Generic.IEnumerable<Key> received = null;
+            var commander = new KeysCommander();
+            commander.Commands.Add(new CommandTree[]
+            {
+                (Key.V, "paste", (n, a) => received = a,
+                    new CommandTree[] { (Key.O, "overwrite"), (Key.L, "as link", new CommandTree[] { (Key.O, "overwrite") }) })
+            });
+
+            commander.KeyPressed(Key.V);
+            commander.KeyPressed(Key.L);
+            commander.KeyPressed(Key.O);
+            commander.KeyReleased(Key.O);
+            commander.KeyReleased(Key.L);
+            commander.KeyReleased(Key.V);
+
+            //The command reads them now - after the commander has started the next sequence
+            Assert.Equal(new[] { Key.L, Key.O }, received.ToArray());
+            commander.KeyPressed(Key.V);
+            commander.KeyReleased(Key.V);
+            Assert.Empty(received);
+        }
+
         //[AvaloniaFact] already runs the test on the Avalonia UI thread
         static void RunSta(Action action) => action();
     }

@@ -162,7 +162,11 @@ namespace search
                     try
                     {
                         Cursor = new Cursor(StandardCursorType.Wait);
-                        command.cmd(nodes().ToArray(), command.arg);
+                        // The keys are a lazy view of commandKeys, cleared below as soon as
+                        // the command returns - an async one at its first await. Paste reads
+                        // them after awaiting the clipboard: on Linux V+L found no L and copied
+                        // a whole folder instead of linking it. The command gets its own copy.
+                        command.cmd(nodes().ToArray(), command.arg.ToArray());
                     }
                     finally
                     {
