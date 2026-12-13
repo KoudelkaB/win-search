@@ -555,6 +555,8 @@ namespace search.Models
         override public bool Exists { get; } = true; //ZipNodes and enumerated entries exist
         override public FileAttributes Attributes { get; protected set; } = 0;
         override public string Name => Path.GetFileName(path);
+        internal override ReadOnlySpan<char> NameSpan => Path.GetFileName(path.AsSpan());
+        internal override ReadOnlySpan<char> ParentNameSpan => Path.GetFileName(Path.GetDirectoryName(path.AsSpan()));
         override public ulong Size { get; protected set; }
 
         override public string FullName => path;

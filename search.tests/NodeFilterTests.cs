@@ -1,6 +1,6 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using search.Models;
 using Xunit;
@@ -50,6 +50,45 @@ namespace search.Tests
         {
             Assert.Equal(new[] { "a.txt", "b.txt", "c.txt" }, Matching(".txt:"));
             Assert.Equal(new[] { "a.txt" }, Matching("a.txt"));
+        }
+
+        [Theory]
+        [InlineData(":pŘí .txt:|.pdf:", true)]
+        [InlineData(":příloha:|.doc:", false)]
+        [InlineData(":work/ :src://", true)]
+        [InlineData(":src/ :work://", false)]
+        [InlineData(":src:/", false)]
+        [InlineData(":src/work:/", true)]
+        [InlineData(":src/wo/ .TXT:", true)]
+        [InlineData(":src/wo:/", false)]
+        [InlineData(":data/src/", false)]
+        [InlineData(":data/src://", true)]
+        [InlineData("data/src// :src/work://", true)]
+        [InlineData(":ata/src://", false)]
+        [InlineData(":src/work/příloha.txt://", true)]
+        [InlineData(":other/dir:|:work:/", true)]
+        public void WalkedFilesMatchNamesAndPathBoundaries(string filter, bool matches)
+        {
+            var root = OperatingSystem.IsWindows() ? @"Q:\" : "/";
+            var path = Path.Combine(root, "Data", "Src", "Work", "Příloha.txt");
+            var node = new FileNode(path, new NodeMetadataSnapshot(false, 0, default));
+            Assert.Equal(matches, new NodeFilter(filter.Replace('/', Path.DirectorySeparatorChar)).Matches(node));
+        }
+
+        [Fact]
+        public void RecursiveRootFiltersExcludeTheRootItself()
+        {
+            var root = OperatingSystem.IsWindows() ? @"Z:\" : "/";
+            var directory = new NodeMetadataSnapshot(true, 0, default);
+            var direct = new NodeFilter(root);
+            var recursive = new NodeFilter(root + Path.DirectorySeparatorChar);
+            var child = new FileNode(Path.Combine(root, "folder"), directory);
+            var nested = new FileNode(Path.Combine(root, "folder", "nested"), directory);
+            Assert.False(recursive.Matches(new FileNode(root, directory)));
+            Assert.True(direct.Matches(child));
+            Assert.True(recursive.Matches(child));
+            Assert.False(direct.Matches(nested));
+            Assert.True(recursive.Matches(nested));
         }
 
         [Fact]

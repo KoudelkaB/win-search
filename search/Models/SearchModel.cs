@@ -8,6 +8,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -613,9 +614,12 @@ namespace search.Models
                 //not on the pool: the changes take over in the order they were asked for. The
                 //empty filter of the window's opening, run by a busy pool after the filter typed
                 //right after it, published "" under the typed text until it was typed again.
-                pendingUser = new PendingUserUpdate();
                 lock (takeOverGate)
                 {
+                    // Sorting during the typing delay still applies the typed filter.
+                    // Likewise, another keystroke must keep a pending column change.
+                    pendingUser = new PendingUserUpdate(newFilter ?? pendingUserUpdate?.Filter,
+                        newSort ?? pendingUserUpdate?.Sort);
                     lastUpdate = update;
                     pendingUserUpdate = pendingUser;
                 }
@@ -718,11 +722,13 @@ namespace search.Models
                         Filtering = true;
                     }
 
-                    // null in filters and sorters means unchanged
-                    newFilter ??= filter;
-                    newSort ??= sort;
-                    var filterChanged = filter != newFilter;
-                    var sortChanged = sort != newSort;
+                    if (IsCanceled()) return;
+                    newFilter = pendingUser?.Filter ?? filter;
+                    newSort = pendingUser?.Sort ?? sort;
+                    // A canceled query can have installed its parameters without ever
+                    // publishing rows. Only the published view is safe to sort in place.
+                    var filterChanged = liveWindowFilter != newFilter;
+                    var sortChanged = liveWindowSort != newSort;
                     //A complete small result can be re-sorted immediately even when files
                     //changed. The authoritative refilter follows asynchronously, so a rare
                     //full-index reconciliation never holds the header click for seconds.
@@ -735,21 +741,25 @@ namespace search.Models
                         //A sort-only change can reorder Items only when they hold the complete
                         //filtered result. The persistent flag matters after visible removals make
                         //a capped window temporarily smaller than MaxItems.
-                        | SortChangeNeedsFullSource(sort, newSort, itemsTruncated);
+                        | SortChangeNeedsFullSource(liveWindowSort, newSort, itemsTruncated);
                     var refreshReasons = new List<string>();
                     if (dataRefresh) refreshReasons.Add("data");
                     if (filterChanged) refreshReasons.Add("filter");
                     if (!itemsComplete) refreshReasons.Add("incomplete");
                     if (refreshPending && !deferReconciliation) refreshReasons.Add("pending");
-                    if (SortChangeNeedsFullSource(sort, newSort, itemsTruncated)) refreshReasons.Add("truncated-sort");
+                    if (SortChangeNeedsFullSource(liveWindowSort, newSort, itemsTruncated)) refreshReasons.Add("truncated-sort");
                     var refreshReason = deferReconciliation ? "items+deferred"
                         : refreshReasons.Count == 0 ? "items" : string.Join("+", refreshReasons);
 
-                    // Set current filter/sorter before possible canceling
+                    // Only explicit directories cache identities that a refresh can replace.
+                    if (filter != newFilter || nodeFilter.DependsOnDirectoryIdentity)
+                        nodeFilter = new NodeFilter(newFilter);
                     filter = newFilter;
                     sort = newSort;
-                    nodeFilter = new NodeFilter(filter);
 
+                    // Repeating the current view must not rebuild a capped window
+                    // from just its visible rows and lose the reserve and truncation flag.
+                    if (!refresh && !sortChanged) return;
                     if (IsCanceled()) return;
                     var queryWatch = Stopwatch.StartNew();
                     viewQuery = BeginViewQuery();
@@ -931,8 +941,10 @@ namespace search.Models
         internal Action RefreshTakingOver;
 
         /// <summary>A filter or sort change asked for and not yet over (published, canceled or failed)</summary>
-        sealed class PendingUserUpdate
+        sealed class PendingUserUpdate(string filter, string sort)
         {
+            public readonly string Filter = filter;
+            public readonly string Sort = sort;
             public readonly TaskCompletionSource Done = new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
@@ -1043,6 +1055,7 @@ namespace search.Models
         public void Dispose()
         {
             Interlocked.Exchange(ref modelDisposed, 1);
+            Interlocked.Exchange(ref lastFind, null)?.Cancel();
             fileSystemStart?.Cancel();
             metadataRefreshQueue.CompleteAdding();
             metadataSource.Dispose();
@@ -1461,7 +1474,7 @@ namespace search.Models
         /// same rule - see <see cref="NodePath.NameOrder"/>.
         /// </summary>
         internal static int CompareNames(INode a, INode b)
-            => string.Compare(a.Name, b.Name, NodePath.NameOrder);
+            => a.NameSpan.CompareTo(b.NameSpan, NodePath.NameOrder);
 
         int FoundRank(INode x) => FoundIn(x) switch { true => 1, false => 2, null => x.IsDirectory ? 4 : 3 };
 
@@ -1621,6 +1634,8 @@ namespace search.Models
         /// <returns>null when canceled</returns>
         internal static List<INode> SelectTop(IEnumerable<INode> src, Comparison<INode> compare, int limit, Func<bool> IsCanceled = null, Func<INode, ulong> scalarKey = null)
         {
+            if (IsCanceled?.Invoke() == true) return null;
+            if (limit <= 0) return new();
             //The passes below need a stable, index-partitionable view twice (sample, then
             //threshold filter) - impossible over a live concurrent stream. A source that is
             //already a materialized list (files.Values snapshot, the Items copy) is used
@@ -1628,6 +1643,9 @@ namespace search.Models
             //its filter in parallel on the way in.
             var all = src as IReadOnlyList<INode> ?? src.ToList();
             if (IsCanceled?.Invoke() == true) return null;
+            // When the whole result fits, read each size, count or timestamp only once.
+            // A metadata change during the sort cannot change a key between comparisons.
+            if (all.Count <= limit && scalarKey != null) return all.OrderBy(scalarKey).ToList();
             if (all.Count > limit)
             {
                 //Scalar keys (sizes, dates) sweep and sort densely: one node touch per node,
@@ -1642,8 +1660,12 @@ namespace search.Models
                 if (candidates == null) return HeapTop(all, compare, limit, IsCanceled);
                 all = candidates;
             }
-            //Bounded leftover (at most ~3x the window) - a parallel sort of it stays small
-            return all.AsParallel().OrderBy(x => x, Comparer<INode>.Create(compare)).Take(limit).ToList();
+            // A narrow filter often leaves just a handful of files. Starting and
+            // merging a parallel sort then costs far more than the comparisons.
+            var comparer = Comparer<INode>.Create(compare);
+            if (all.Count <= 4096)
+                return all.OrderBy(x => x, comparer).Take(limit).ToList();
+            return all.AsParallel().OrderBy(x => x, comparer).Take(limit).ToList();
         }
 
         /// <summary>
@@ -2425,52 +2447,47 @@ namespace search.Models
         // Keyed by node identity - result rows are the same instances, and no path strings are held
         NonBlocking.ConcurrentDictionary<INode, bool?> searched = new();
 
-        // Update continualy the UI until canceled
-        // refreshUI: false => only run the action (Status binds via INPC); a full list refresh
-        // every second is only needed when row content changes outside the binding (Find results)
-        async Task ContinualUpdate(CancellationToken ct, Action a, bool refreshUI = true)
+        CancellationTokenSource lastFind;
+
+        internal void ClearFind()
         {
-            while (!ct.IsCancellationRequested)
-            {
-                a();
-                if (refreshUI) UIRefreshRequested?.Invoke();
-                try
-                {
-                    await Task.Delay(1000, ct); // Wait for 1 second or until canceled
-                }
-                catch (TaskCanceledException)
-                {
-                    break; // Exit loop if canceled
-                }
-                catch (OperationCanceledException)
-                {
-                    break; // Exit loop if canceled
-                }
-            }
+            Interlocked.Exchange(ref lastFind, null)?.Cancel();
+            // Typing after clearing the markings must not refresh the grid on every key.
+            if (LastFind == null) return;
+            // A worker finishing a file can still write to the old map.
+            searched = new();
+            if (Searching) Status = "";
+            Searching = false;
+            LastFind = null;
+            HasFound = false;
+            UIRefreshRequested?.Invoke();
         }
 
-        CancellationTokenSource lastFind = null;
         public async Task Find(string text = null, bool caseInsensitive = false, string encoding = "UTF-8")
         {
-            if (String.IsNullOrWhiteSpace(text))
+            if (string.IsNullOrWhiteSpace(text))
             {
-                // Typing in the Search box cancels a previous content search. Once its
-                // markings are already gone, doing it again must not refresh the whole
-                // result list for every keystroke.
-                Interlocked.Exchange(ref lastFind, null)?.Cancel();
-                if (searched.IsEmpty && !Searching) return;
-                // A fresh map, not Clear(): workers of the cancelled search may still be
-                // finishing a file and must not bring their result back
-                searched = new();
-                Searching = false;
-                LastFind = null;
-                HasFound = false;
-                UIRefreshRequested?.Invoke();
+                ClearFind();
                 return;
             }
 
-            // Stop previous and start new find
-            var thisFind = new CancellationTokenSource();
+            // Validate before starting the progress timer. HEX is raw bytes. Fold only
+            // ASCII in the needle, exactly as on the file side (e.g. leave Ř intact).
+            var fold = caseInsensitive && encoding != "HEX";
+            ReadOnlyMemory<byte> toFind;
+            try
+            {
+                toFind = ConvertSearchTextToBytes(fold ? AsciiToLower(text) : text, encoding);
+            }
+            catch (ArgumentException ex)
+            {
+                ClearFind();
+                Status = search.L.Format("StatusSearchFailed", ex.Message);
+                return;
+            }
+
+            using var thisFind = new CancellationTokenSource();
+            var token = thisFind.Token;
             Interlocked.Exchange(ref lastFind, thisFind)?.Cancel();
             var results = new NonBlocking.ConcurrentDictionary<INode, bool?>();
             searched = results;
@@ -2479,70 +2496,71 @@ namespace search.Models
             HasFound = false;
             var watch = Stopwatch.StartNew();
 
-            // Search
-            var update = ContinualUpdate(thisFind.Token, () =>
+            // Count as files finish. Neither a progress tick nor the final summary
+            // needs to copy and group the entire result map on the UI thread.
+            int found = 0, missed = 0, failed = 0;
+            async Task ReportProgress()
             {
-                Status = search.L.Format("StatusSearching", text, results.Count, watch.Elapsed.TotalSeconds);
-                if (ReferenceEquals(thisFind, lastFind)) HasFound = results.Values.Any(v => v == true);
-            });
-            // Case folding applies to text searches only; HEX matches raw bytes. The file side
-            // folds ASCII only, so the needle must too - a full Unicode lowering would turn
-            // "Řeka" into "řeka", which the unfolded "Ř" bytes in the file can never match.
-            var fold = caseInsensitive && encoding != "HEX";
-            var searchText = fold ? AsciiToLower(text) : text;
+                try
+                {
+                    while (!token.IsCancellationRequested)
+                    {
+                        var hits = Volatile.Read(ref found);
+                        var total = hits + Volatile.Read(ref missed) + Volatile.Read(ref failed);
+                        Status = search.L.Format("StatusSearching", text, total, watch.Elapsed.TotalSeconds);
+                        HasFound = hits != 0;
+                        UIRefreshRequested?.Invoke();
+                        await Task.Delay(1000, token);
+                    }
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            }
 
-            // Convert search text to bytes based on encoding
-            ReadOnlyMemory<byte> toFind;
+            var progress = ReportProgress();
+            string error = null;
             try
             {
-                toFind = ConvertSearchTextToBytes(searchText, encoding);
+                // Enter may have accepted a filter from the history just before searching.
+                await userUpdates.Settled();
+                if (token.IsCancellationRequested) return;
+
+                // Only snapshot the UI collection if it contains the whole result.
+                // A capped grid needs the full filtered index, including off-screen files.
+                var fullFilter = itemsTruncated ? nodeFilter : null;
+                IEnumerable<INode> visible = fullFilter == null ? Items.Where(n => !n.IsDirectory).ToArray() : null;
+                await Task.Run(() =>
+                {
+                    var nodes = visible ?? files.FilterSnapshot(
+                        n => !n.IsDirectory && fullFilter.Matches(n), () => token.IsCancellationRequested);
+                    if (nodes == null) return;
+                    nodes.AsParallel().WithCancellation(token).ForAll(n =>
+                    {
+                        var match = FindFileContents(n.FullName, toFind, fold,
+                            utf16: encoding == "UTF-16", cancellationToken: token);
+                        results[n] = match;
+                        if (match == true) Interlocked.Increment(ref found);
+                        else if (match == false) Interlocked.Increment(ref missed);
+                        else Interlocked.Increment(ref failed);
+                    });
+                }, token);
             }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
             catch (Exception ex)
             {
-                Status = search.L.Format("StatusSearchFailed", ex.Message);
-                Searching = false;
-                return;
+                error = search.L.Format("StatusSearchFailed", ex.Message);
             }
-
-            // A filter changed just before (Enter taking a filter from the history) - search the
-            // files it shows, not those of the previous filter still on the grid
-            await userUpdates.Settled();
-            if (thisFind.IsCancellationRequested) return;
-
-            // Snapshot on the calling (UI) thread - Items can be exchanged/appended during the search
-            var nodes = Items.Where(x => !x.IsDirectory).ToArray();
-            // Items then holds only the first MaxItems rows - Search covers every filtered file
-            var fullFilter = itemsTruncated ? nodeFilter : null;
-            try
+            finally
             {
-                if (fullFilter != null)
-                    nodes = await Task.Run(() => files
-                        .FilterSnapshot(n => !n.IsDirectory && fullFilter.Matches(n), () => thisFind.IsCancellationRequested)
-                        ?.ToArray()) ?? nodes;
-                await Task.Run(() => nodes.AsParallel().WithCancellation(thisFind.Token)
-                    .ForAll(
-                    n => results[n] = FindFileContents(n.FullName, toFind, fold,
-                        utf16: encoding == "UTF-16", cancellationToken: thisFind.Token)
-                    ));
-            }
-            catch (OperationCanceledException) { }
-
-            // Show results
-            var result = search.L.Text(thisFind.IsCancellationRequested ? "SearchCanceled" : "SearchDone");
-            var counts = results.Values.GroupBy(x => x).ToDictionary(x => $"{x.Key}", x => x.Count()); // null can not be key in dictionary => string
-            thisFind.Cancel();
-            await update;
-            if (ReferenceEquals(thisFind, lastFind)) //Do not overwrite state of a newer search
-            {
-                Searching = false;
-                HasFound = counts.Get("True") > 0;
-                Status = search.L.Format("StatusSearchFinished", text, result, counts.Get("True"), counts.Get("False"), counts.Get(""), watch.Elapsed.TotalSeconds);
-                UIRefreshRequested?.Invoke();
-
-                // The parallel search and its result aggregation can leave substantial
-                // short-lived data in Gen2/LOH. Compact it once the current search has
-                // published its final state, never for a search superseded by a newer one.
-                GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, true, true);
+                thisFind.Cancel();
+                await progress;
+                if (Interlocked.CompareExchange(ref lastFind, null, thisFind) == thisFind)
+                {
+                    Searching = false;
+                    HasFound = found != 0;
+                    Status = error ?? search.L.Format("StatusSearchFinished", text, search.L.Text("SearchDone"),
+                        found, missed, failed, watch.Elapsed.TotalSeconds);
+                    UIRefreshRequested?.Invoke();
+                }
             }
         }
 
@@ -2561,65 +2579,66 @@ namespace search.Models
         internal static bool? FindFileContents(string path, ReadOnlyMemory<byte> search, bool caseInsensitive = false,
             bool utf16 = false, CancellationToken cancellationToken = default)
         {
-            const int StackBufferLength = 1 << 16;
+            const int BlockLength = 1 << 16;
+            if (cancellationToken.IsCancellationRequested) return null;
+            if (search.IsEmpty) return true;
+            if (utf16 && (search.Length & 1) != 0) return false;
+
             byte[] rented = null;
             try
             {
-                if (search.Length == 0) return true;
-                // The UI normally supplies a short needle, so keep the hot path allocation-
-                // free. Pool only the exceptional buffer that must be larger than 64 KiB:
-                // it needs room for the whole retained needle plus at least one new byte.
-                var bufferLength = search.Length < StackBufferLength
-                    ? StackBufferLength
-                    : checked(search.Length + 1);
-                scoped Span<byte> buf;
-                if (bufferLength == StackBufferLength)
-                    buf = stackalloc byte[StackBufferLength];
+                // Leave room for at least half a block of new input after the overlap.
+                // With a buffer barely larger than the needle, long queries used to
+                // copy and rescan tens of KB for every one or two new bytes.
+                scoped Span<byte> buffer;
+                if (search.Length <= BlockLength / 2)
+                    buffer = stackalloc byte[BlockLength];
                 else
                 {
-                    rented = ArrayPool<byte>.Shared.Rent(bufferLength);
-                    buf = rented.AsSpan(0, bufferLength);
+                    var length = checked(search.Length + BlockLength);
+                    rented = ArrayPool<byte>.Shared.Rent(length);
+                    buffer = rented.AsSpan(0, length);
                 }
-                // Share with writers too: logs that are still being written are a typical target
-                using var s = new FileStream(path, FileMode.Open, FileAccess.Read,
+
+                // Share with writers too: logs that are still being written are a typical target.
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
                     FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.SequentialScan);
-                int start = 0; //Overlap kept from the previous block
-                long bufferOffset = 0; //File offset of buf[0] - UTF-16 units start at even offsets
+                var retained = 0;
                 while (true)
                 {
-                    // A multi-GB file must not keep the disk busy after the search was cancelled
                     if (cancellationToken.IsCancellationRequested) return null;
-                    var read = s.Read(buf.Slice(start));
-                    var len = start + read;
-                    var bufSlice = buf.Slice(0, len);
+                    var read = stream.Read(buffer[retained..]);
+                    if (read == 0) return false;
+                    var block = buffer[..(retained + read)];
 
-                    if (caseInsensitive && utf16)
+                    if (utf16)
                     {
-                        // A unit whose high byte is not read yet stays unfolded for now: it is
-                        // part of the retained overlap and folded, whole, after the next read
-                        for (int i = (int)(bufferOffset & 1); i + 1 < len; i += 2)
+                        // Only compare aligned code units. A short read can leave a low
+                        // byte behind. Retain it and fold it when its high byte arrives.
+                        if (caseInsensitive)
                         {
-                            var b = bufSlice[i];
-                            if (b >= 'A' && b <= 'Z' && bufSlice[i + 1] == 0) bufSlice[i] = (byte)(b + ('a' - 'A'));
+                            for (int i = retained & ~1; i + 1 < block.Length; i += 2)
+                                if (block[i] is >= (byte)'A' and <= (byte)'Z' && block[i + 1] == 0)
+                                    block[i] |= 0x20;
                         }
+                        if (MemoryMarshal.Cast<byte, ushort>(block).IndexOf(
+                            MemoryMarshal.Cast<byte, ushort>(search.Span)) >= 0) return true;
+                        retained = Math.Min(block.Length, search.Length - 2 + (block.Length & 1));
                     }
-                    else if (caseInsensitive)
+                    else
                     {
-                        // Fold in place: the original bytes are not needed after matching,
-                        // and the retained overlap may safely remain folded for the next read.
-                        for (int i = 0; i < len; i++)
+                        if (caseInsensitive)
                         {
-                            var b = bufSlice[i];
-                            if (b >= 'A' && b <= 'Z') bufSlice[i] = (byte)(b + ('a' - 'A'));
+                            // Fast path for ASCII. After the first non-ASCII byte, leave
+                            // all UTF-8 multibyte sequences intact and fold only A-Z.
+                            Ascii.ToLowerInPlace(block[retained..], out var folded);
+                            for (int i = retained + folded; i < block.Length; i++)
+                                if (block[i] is >= (byte)'A' and <= (byte)'Z') block[i] |= 0x20;
                         }
+                        if (block.IndexOf(search.Span) >= 0) return true;
+                        retained = Math.Min(block.Length, search.Length - 1);
                     }
-
-                    if (bufSlice.IndexOf(search.Span) != -1) return true;
-                    if (read == 0) return false; //End of file
-                    // Keep the tail that could contain the start of a match crossing the block boundary
-                    start = Math.Min(search.Length - 1, len);
-                    bufSlice.Slice(len - start).CopyTo(buf);
-                    bufferOffset += len - start;
+                    block[^retained..].CopyTo(buffer);
                 }
             }
             catch

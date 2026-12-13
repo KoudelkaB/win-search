@@ -712,6 +712,19 @@ namespace search.Tests
         }
 
         [Fact]
+        public void CompleteNumericSortReadsEachKeyOnceAndLeavesTheSnapshotAlone()
+        {
+            INode[] nodes = [new KeyNode(2), new KeyNode(1), new KeyNode(3)];
+            var reads = 0;
+            var sorted = SearchModel.SelectTop(nodes, (a, b) => a.Size.CompareTo(b.Size),
+                nodes.Length, scalarKey: n => { reads++; return n.Size; });
+
+            Assert.Equal(nodes.Length, reads);
+            Assert.Equal(new ulong[] { 1, 2, 3 }, sorted.Select(n => n.Size));
+            Assert.Equal(new ulong[] { 2, 1, 3 }, nodes.Select(n => n.Size));
+        }
+
+        [Fact]
         public void BoundedSelectionSurvivesMassiveKeyTies()
         {
             //Low-cardinality keys (content-search rank, zero sizes) defeat quantile pruning -
@@ -1005,6 +1018,50 @@ namespace search.Tests
         }
 
         [Fact]
+        public void LongCaseInsensitiveQueryMatchesAcrossBlocks()
+        {
+            var path = Path.GetTempFileName();
+            try
+            {
+                var needle = new string('a', 70_000) + "bc";
+                File.WriteAllText(path, new string('x', 90_000) + needle.ToUpperInvariant());
+
+                Assert.True(SearchModel.FindFileContents(path, Encoding.ASCII.GetBytes(needle),
+                    caseInsensitive: true, cancellationToken: TestContext.Current.CancellationToken));
+            }
+            finally
+            {
+                File.Delete(path);
+            }
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void Utf16SearchOnlyMatchesWholeCodeUnits(bool fold)
+        {
+            var path = Path.GetTempFileName();
+            try
+            {
+                // 61 00 occurs at byte 1, straddling two different characters.
+                var bytes = Encoding.Unicode.GetBytes("\u6101\u7f00");
+                var needle = Encoding.Unicode.GetBytes("a");
+                var token = TestContext.Current.CancellationToken;
+                File.WriteAllBytes(path, bytes);
+                Assert.True(SearchModel.FindFileContents(path, needle, cancellationToken: token));
+                Assert.False(SearchModel.FindFileContents(path, needle, fold, utf16: true, cancellationToken: token));
+
+                // An earlier unaligned occurrence must not hide a later real match.
+                File.WriteAllBytes(path, [.. bytes, .. needle]);
+                Assert.True(SearchModel.FindFileContents(path, needle, fold, utf16: true, cancellationToken: token));
+            }
+            finally
+            {
+                File.Delete(path);
+            }
+        }
+
+        [Fact]
         public void ContentSearchReadsFilesStillOpenForWriting()
         {
             var path = Path.GetTempFileName();
@@ -1042,13 +1099,12 @@ namespace search.Tests
         }
 
         [Fact]
-        public void CaseInsensitiveUtf16SearchFoldsUnitsSplitAcrossReads()
+        public void CaseInsensitiveUtf16SearchMatchesAcrossBlocks()
         {
             var path = Path.GetTempFileName();
             try
             {
-                // The second 64 KiB block starts after the 7 retained needle bytes, at an odd
-                // offset, so its end splits a UTF-16 unit: "AbCd" at 131062 spans that split
+                // With six overlapping bytes the second block ends between "Ab" and "Cd".
                 var text = new string('x', 131062 / 2) + "AbCd" + new string('x', 100);
                 File.WriteAllBytes(path, Encoding.Unicode.GetBytes(text));
 

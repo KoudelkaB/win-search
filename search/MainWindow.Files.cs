@@ -24,9 +24,10 @@ namespace search
     {
         #region Filter and search boxes
 
-        async void TextBox_TextChanged(object sender, TextChangedEventArgs e)
+        async Task ApplyFilterText()
         {
             var filter = filterTextBox.Text;
+            if (FilterText == filter) return;
             FilterText = filter;
             await Model.Update(filter);
             //Published - unless typing went on and a newer filter owns the results
@@ -40,8 +41,11 @@ namespace search
             if (!string.IsNullOrWhiteSpace(findTextBox.Text))
                 searchTerms.Used(findTextBox.Text);
 
-            string encoding = GetCurrentEncoding();
-            await Model.Find(findTextBox.Text, caseInsensitive.IsChecked == true, encoding);
+            // AcceptSuggestion changes the text synchronously, but Avalonia posts
+            // TextChanged later. Register the update before Find waits for the filter.
+            var filterUpdate = ApplyFilterText();
+            await Model.Find(findTextBox.Text, caseInsensitive.IsChecked == true, GetCurrentEncoding());
+            await filterUpdate;
         }
 
         async void EncodingComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -63,6 +67,7 @@ namespace search
             try
             {
                 findTextBox.Text = ConvertTextEncoding(currentText, fromEncoding, toEncoding);
+                if (fromEncoding != toEncoding) Model.ClearFind();
                 // Only update previousEncoding after successful conversion
                 previousEncoding = toEncoding;
             }
@@ -166,7 +171,7 @@ namespace search
                     break;
                 default:
                     // Stop searching on pressing anything else
-                    await Model.Find(null, false, "UTF-8");
+                    Model.ClearFind();
                     break;
             }
         }

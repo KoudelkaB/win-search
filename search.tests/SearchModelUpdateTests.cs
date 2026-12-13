@@ -14,6 +14,41 @@ namespace search.Tests
     public class SearchModelUpdateTests
     {
         [AvaloniaFact]
+        public async Task SortingWhileTypingKeepsThePendingFilter()
+        {
+            using var files = new IndexedFiles();
+            var model = new SearchModel(startFileSystem: false);
+            try
+            {
+                await model.Update("");
+                var typed = model.Update(files.Filter);
+                var sorted = model.Update(newSort: "+Name");
+                await Task.WhenAll(typed, sorted);
+
+                await files.AssertFiltered(model);
+            }
+            finally { model.Dispose(); }
+        }
+
+        [AvaloniaFact]
+        public async Task TypingAgainKeepsTheSortRequestedWithThePreviousFilter()
+        {
+            using var files = new IndexedFiles();
+            var model = new SearchModel(startFileSystem: false);
+            try
+            {
+                await model.Update("", "+Name");
+                var first = model.Update(files.Filter, "-Name");
+                var second = model.Update(files.BothFiles);
+                await Task.WhenAll(first, second);
+
+                var names = model.Items.Select(n => n.Name).ToArray();
+                Assert.Equal(new[] { $"unrelated{files.BothFiles}.txt", $"needle{files.BothFiles}.txt" }, names);
+            }
+            finally { model.Dispose(); }
+        }
+
+        [AvaloniaFact]
         public async Task ARefreshAfterAScanKeepsTheFilterTypedJustBefore()
         {
             using var files = new IndexedFiles();
@@ -75,6 +110,7 @@ namespace search.Tests
             }
 
             public string Filter => $"needle{token}";
+            public string BothFiles => token;
 
             public async Task AssertFiltered(SearchModel model)
             {

@@ -3,9 +3,6 @@ using System.Collections.Generic;
 using System.Text.RegularExpressions;
 using System.Linq;
 using System.IO;
-using System.Linq.Expressions;
-using System.Reflection;
-using Ex = System.Linq.Expressions.Expression;
 
 namespace search.Models
 {
@@ -17,114 +14,71 @@ namespace search.Models
         /// : - means that the name should start/end or both (be equal) to text
         /// | is or in the pattern
         /// </summary>
-        class Pattern
+        sealed class Pattern
         {
-            string pattern;
-            public readonly Func<string, bool> Matches;
-            [Flags] enum Pos { CONTAINS = 0, STARTS = 1, ENDS = 2, EQUALS = STARTS | ENDS }
-
-            //TODO: optmize by precislely constructed regex or seach function i.e. search the string only once for all
-            // e.g. construct starting/equal char table, construct ending table (merge the tables together and add containing)
-            // e.g. ".cs:|.cpp:" would result in ".c(s|pp)$" - would be better to do without regex (because of the risk of backtracking)
-            // i.e. I need to search for .c and branch the search when found...
-            //=> construct expression:
-            //  c=='.' && (++c=='c' || c=='C') && ((++c=='s' || c=='S') && b(0) || (c=='p'|| c=='P') && (++c=='p'|| c=='P'))
-            // kde "b" je backtracking on false:
-            //      bool b(char x) { if (++c != x) { c--; return false; } return true; };
-            // Obecný mechanismus? <= nejdříve SEŘADIT dle abecedy.
-            //=> lepší bude sestavit "statement expression" jako z lambdy s {}
-            //aby bylo napřímo a nemusela se tam volat b() funkce
-            //Porvnat s rychlostí regulárů... Jak moc se skutečně regulár kompiluje?
-            //https://en.wikipedia.org/wiki/Nondeterministic_finite_automaton
-
-            //Method by expression tree
-            static MethodInfo MethodCalled(Expression<Action> e) => (e.Body as MethodCallExpression)?.Method;
-            static readonly MethodInfo miContains = MethodCalled(() => "".Contains("", (StringComparison)0));
-
-            //Method by reflection
-            static readonly Type[] cmpTypes = { typeof(string), typeof(StringComparison) };
-            static readonly MethodInfo miStartsWith = typeof(string).GetMethod("StartsWith", cmpTypes);
-            static readonly MethodInfo miEndsWith = typeof(string).GetMethod("EndsWith", cmpTypes);
-            static readonly MethodInfo miEquals = typeof(string).GetMethod("Equals", cmpTypes);
-
-            /// <summary>
-            /// True when every alternative is a plain contains-match without '\' - such a
-            /// pattern can never span a path separator, so matching it against each path
-            /// component is exactly equivalent to matching it against the full path string
-            /// (and needs no full path to be built).
-            /// </summary>
-            public readonly bool PlainContains;
-
-            /// <summary>
-            /// True when no alternative contains '\' - the pattern cannot span a path
-            /// separator, so it is matched against each path component, with anchors
-            /// binding to a single component name (e.g. ":download:" = a component named
-            /// exactly "download") rather than to the whole path string.
-            /// </summary>
+            const StringComparison Comparison = StringComparison.OrdinalIgnoreCase;
+            readonly string pattern;
+            readonly (string Text, bool Starts, bool Ends)[] alternatives;
             public readonly bool ComponentMatch;
+            public readonly bool PlainContains;
 
             public Pattern(string pattern)
             {
                 this.pattern = pattern;
-                PlainContains = pattern.Split('|').All(x => !x.StartsWith(':') && !x.EndsWith(':') && !x.Contains(PathText.Sep));
-                ComponentMatch = !pattern.Contains(PathText.Sep);
-
-                //Create and compile expression for comparison
-                ParameterExpression text = Ex.Parameter(typeof(string));
-                ConstantExpression cmp = Ex.Constant(StringComparison.OrdinalIgnoreCase);
-                var ex = Ex.Lambda(pattern.Split('|').Distinct()
-                    //Order by pobability to match (from shortest containing to longest equal)
-                    .OrderBy(x => (x.Where(c => c == ':').Count() << 10) + x.Length)
-                    .Select(x => (Ex)Ex.Call(text,
-                     ((x.StartsWith(':') ? Pos.STARTS : 0) | (x.EndsWith(':') ? Pos.ENDS : 0)) switch
-                     {
-                         Pos.CONTAINS => miContains,
-                         Pos.STARTS => miStartsWith,
-                         Pos.ENDS => miEndsWith,
-                         Pos.EQUALS => miEquals,
-                         _ => throw new InvalidOperationException("Unknown pattern position")
-                     }, Ex.Constant(x.Trim(':')), cmp)).Aggregate((s, n) => Ex.OrElse(s, n)), text);
-                Matches = (Func<string, bool>)ex.Compile();
-
-                // ':' binds to a path component boundary exactly like it binds to the
-                // start/end of a name, so "\" stands in for it on "\<path>\"
-                pathAlternatives = pattern.Split('|').Distinct()
-                    .Select(x => ((x.StartsWith(':') ? PathText.SepString : "") + x.Trim(':') + (x.EndsWith(':') ? PathText.SepString : ""),
-                        x.EndsWith(':')))
+                alternatives = pattern.Split('|').Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Select(x => (x.Trim(':'), x.StartsWith(':'), x.EndsWith(':')))
                     .ToArray();
+                ComponentMatch = !pattern.Contains(PathText.Sep);
+                PlainContains = ComponentMatch && alternatives.All(x => !x.Starts && !x.Ends);
             }
 
-            readonly (string Needle, bool Ends)[] pathAlternatives;
-
-            /// <summary>
-            /// The '\'-crossing pattern matched against a path, its anchors bound to component
-            /// boundaries - ":Docs\Sub" is a component starting "Docs" followed by one starting
-            /// "Sub", and ":C:\Work" starts the path because "C:" can only be the first
-            /// component. endInLastComponent restricts the match to end in the path's last
-            /// component (the single-'\' form: ":C:\Work\" = the parent is C:\Work* itself,
-            /// not a folder somewhere below it).
-            /// </summary>
-            public bool MatchesPathText(string path, bool endInLastComponent)
+            // Compare slices of stored paths directly. Parsing the anchors once also
+            // avoids compiling a new expression tree for every token as the user types.
+            public bool Matches(ReadOnlySpan<char> text)
             {
-                var text = PathText.SepString + path.TrimEnd(PathText.Sep) + PathText.SepString;
-                foreach (var (needle, ends) in pathAlternatives)
+                foreach (var (needle, starts, ends) in alternatives)
                 {
-                    // The latest occurrence ends latest - if any ends in the last component, it does
-                    var at = endInLastComponent
-                        ? text.LastIndexOf(needle, StringComparison.OrdinalIgnoreCase)
-                        : text.IndexOf(needle, StringComparison.OrdinalIgnoreCase);
-                    if (at < 0) continue;
-                    if (!endInLastComponent) return true;
-                    var end = at + needle.Length - (ends ? 1 : 0);
-                    if (text.IndexOf(PathText.Sep, end) == text.Length - 1) return true;
+                    if ((starts, ends) switch
+                    {
+                        (true, true) => text.Equals(needle, Comparison),
+                        (true, false) => text.StartsWith(needle, Comparison),
+                        (false, true) => text.EndsWith(needle, Comparison),
+                        _ => text.Contains(needle, Comparison)
+                    }) return true;
                 }
                 return false;
             }
-            public override string ToString() => pattern;
 
-            //Implicit casts
+            /// <summary>
+            /// A pattern spanning separators. Anchors bind to component boundaries,
+            /// including the start and end of the path. For a single trailing separator
+            /// the last matched component must be the immediate parent.
+            /// </summary>
+            public bool MatchesPathText(ReadOnlySpan<char> path, bool endInLastComponent)
+            {
+                path = path.TrimEnd(PathText.Sep);
+                var lastStart = endInLastComponent ? path.LastIndexOf(PathText.Sep) + 1 : 0;
+                foreach (var (needle, starts, ends) in alternatives)
+                {
+                    // Ignore occurrences ending before the final component when required.
+                    var from = Math.Max(0, lastStart - needle.Length);
+                    while (from <= path.Length - needle.Length)
+                    {
+                        var offset = path[from..].IndexOf(needle, Comparison);
+                        if (offset < 0) break;
+                        var at = from + offset;
+                        var end = at + needle.Length;
+                        if ((!starts || at == 0 || path[at - 1] == PathText.Sep)
+                            && (!ends || end == path.Length || path[end] == PathText.Sep))
+                            return true;
+                        from = at + 1;
+                    }
+                }
+                return false;
+            }
+
+            public override string ToString() => pattern;
             public static implicit operator Pattern(string p) => new Pattern(p);
-            public static implicit operator String(Pattern p) => p.ToString();
         }
 
         /// <summary>
@@ -168,11 +122,10 @@ namespace search.Models
         /// </summary>
         internal static Func<string, INode> Resolve = SearchModel.FindByPath;
 
-    List<Pattern> inName = new List<Pattern>();
-    List<Pattern> inParentName = new List<Pattern>();
-    List<Pattern> inParentsName = new List<Pattern>();
-    // Directories with recursion flag
-    List<DirCriterion> dirs = new List<DirCriterion>();
+        readonly List<Pattern> inName = new();
+        readonly List<Pattern> inParentName = new();
+        readonly List<Pattern> inParentsName = new();
+        readonly List<DirCriterion> dirs = new();
 
         /// <summary>
         /// Create the filter from text - list of OR directories and AND values separated by spaces except in quotes "..."
@@ -186,11 +139,9 @@ namespace search.Models
             {
                 var raw = m.Value.Trim('\"');
                 var val = raw.AsSpan();
+                var trailing = val.Length - val.TrimEnd(PathText.Sep).Length;
                 if (PathText.IsAbsoluteFilterPath(val))
                 {
-                    // Count trailing backslashes
-                    int trailing = 0;
-                    for (int i = val.Length - 1; i >= 0 && val[i] == PathText.Sep; i--) trailing++;
                     bool recursive = trailing >= 2; // double backslash => recursive subtree
                     var path = TrimDirectory(raw);
                     if (!dirs.Any(d => d.Recursive == recursive && PathText.Equal(d.Path, path)))
@@ -204,9 +155,7 @@ namespace search.Models
                     //                           a '\'-crossing term matches the parent path, ending in its name)
                     //  trailing >=2          => inParentsName (matches any parent in full path)
                     //  A leading ':' makes a drive path (":C:\Work\") a pattern, not a folder
-                    int trailing = 0;
-                    for (int i = val.Length - 1; i >= 0 && val[i] == PathText.Sep; i--) trailing++;
-                    var core = raw.TrimEnd(PathText.Sep);
+                    var core = raw[..^trailing];
                     if (trailing >= 2) inParentsName.Add(core);
                     else if (trailing == 1) inParentName.Add(core);
                     else inName.Add(core);
@@ -256,28 +205,38 @@ namespace search.Models
             //per node per criterion list - hundreds of MB of garbage per filter change.
             if (inName.Count > 0)
             {
-                var name = n.Name;
+                var name = n.NameSpan;
                 for (var i = 0; i < inName.Count; i++)
                     if (!inName[i].Matches(name)) return false;
             }
             if (inParentName.Count > 0)
             {
-                string parentName = null, parentPath = null;
+                ReadOnlySpan<char> parentName = default, parentPath = default;
                 for (var i = 0; i < inParentName.Count; i++)
                 {
                     var p = inParentName[i];
                     if (p.ComponentMatch)
                     {
-                        if (!p.Matches(parentName ??= n.ParentName)) return false;
+                        if (parentName.IsEmpty) parentName = n.ParentNameSpan;
+                        if (!p.Matches(parentName)) return false;
                     }
                     //A '\'-crossing pattern ends in the parent's own name: ":C:\Work\" = items
                     //directly inside C:\Work, C:\Working, ... - not in their subfolders
-                    else if ((parentPath ??= ParentPath(n)) == null || !p.MatchesPathText(parentPath, true))
-                        return false;
+                    else
+                    {
+                        if (parentPath.IsEmpty) parentPath = n.PathParent is { } parent
+                            ? parent.FullName.AsSpan() : Path.GetDirectoryName(n.FullName.AsSpan());
+                        if (parentPath.IsEmpty || !p.MatchesPathText(parentPath, true)) return false;
+                    }
                 }
             }
+            string fullPath = null;
             for (var i = 0; i < inParentsName.Count; i++)
-                if (!MatchesPath(inParentsName[i], n)) return false;
+            {
+                var p = inParentsName[i];
+                if (p.ComponentMatch ? !MatchesPath(p, n) : !p.MatchesPathText(fullPath ??= n.FullName, false))
+                    return false;
+            }
 
             if (dirs.Count == 0) return true;
 
@@ -300,19 +259,18 @@ namespace search.Models
         /// </summary>
         static bool MatchesPath(Pattern p, INode n)
         {
-            if (!p.ComponentMatch) return p.MatchesPathText(n.FullName, false);
-
             var m = n;
             for (var guard = 0; m.PathParent != null && guard < 512; guard++)
             {
-                if (p.Matches(m.Name)) return true;
+                if (p.Matches(m.NameSpan)) return true;
                 m = m.PathParent;
             }
-            if (p.PlainContains) return p.Matches(m.FullName);
+            var path = m.FullName.AsSpan();
+            if (p.PlainContains) return p.Matches(path);
 
             // Anchored: test the remaining path-backed prefix component by component
-            foreach (var part in m.FullName.Split(PathText.Sep))
-                if (part.Length > 0 && p.Matches(part)) return true;
+            foreach (var part in path.Split(PathText.Sep))
+                if (!path[part].IsEmpty && p.Matches(path[part])) return true;
             return false;
         }
 
@@ -320,10 +278,8 @@ namespace search.Models
         /// The node lies strictly inside the directory subtree - by ancestor identity for
         /// indexed chains, by path prefix for path-backed nodes (zip entries, walked drives)
         /// </summary>
-        static bool IsUnder(INode n, DirCriterion d) => NodePath.IsUnder(n, d.Node, d.Prefix, d.Terminal);
-
-        static string ParentPath(INode n)
-            => n.PathParent?.FullName ?? Path.GetDirectoryName(n.FullName);
+        static bool IsUnder(INode n, DirCriterion d)
+            => NodePath.IsUnder(n, d.Node, d.Prefix, d.Terminal);
 
         /// <summary>
         /// The directory is the node's immediate parent
@@ -331,8 +287,10 @@ namespace search.Models
         static bool HasParent(INode n, DirCriterion d)
         {
             if (n.PathParent != null) return NodePath.HasParent(n, d.Node);
-            var parentDir = Path.GetDirectoryName(n.FullName);
-            return parentDir != null && string.Equals(TrimDirectory(parentDir), d.Path, PathText.Comparison);
+            var parentDir = Path.GetDirectoryName(n.FullName.AsSpan());
+            if (parentDir.IsEmpty) return false;
+            if (OperatingSystem.IsWindows()) parentDir = parentDir.TrimEnd(PathText.Sep);
+            return PathText.Equal(parentDir, d.Path);
         }
 
         /// <summary>

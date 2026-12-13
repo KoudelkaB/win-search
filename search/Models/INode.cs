@@ -47,6 +47,11 @@ namespace search.Models
         public virtual string ParentName => Path.GetFileName(Path.GetDirectoryName(FullName)) ?? "";
         public virtual string Folder => Path.GetDirectoryName(FullName) ?? "";
 
+        // Filtering and sorting read these millions of times. Nodes with stored names
+        // can reuse them, while path-backed files can expose slices of their path.
+        internal virtual ReadOnlySpan<char> NameSpan => Name;
+        internal virtual ReadOnlySpan<char> ParentNameSpan => ParentName;
+
         public abstract DateTime LastChangeTime { get; protected set; }
 
         public bool IsDirectory => Attributes.HasFlag(FileAttributes.Directory);

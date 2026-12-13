@@ -122,7 +122,7 @@ namespace search.Models
             Comparer<INode>.Create((a, b) =>
             {
                 var c = CompareCursors(Cursor.Folder(a), Cursor.Folder(b));
-                return c != 0 ? c : string.Compare(a.Name, b.Name, NameOrder);
+                return c != 0 ? c : a.NameSpan.CompareTo(b.NameSpan, NameOrder);
             });
 
         /// <summary>
@@ -224,6 +224,13 @@ namespace search.Models
 
         internal static bool IsUnder(INode n, INode dir, string dirPrefixWithSlash, INode directoryTerminal)
         {
+            // A stored path is conclusive. A root already ends with the separator,
+            // so matching the prefix alone would also include the root itself.
+            if (n.PathParent == null)
+            {
+                var path = n.FullName;
+                return path.Length > dirPrefixWithSlash.Length && path.StartsWith(dirPrefixWithSlash, PathText.Comparison);
+            }
             var m = n;
             for (var guard = 0; m.PathParent != null && guard < MaxWalk; guard++)
             {

@@ -225,13 +225,23 @@ namespace search
             filterTextBox.SuggestionList = () => CurrentModifiers == KeyModifiers.Control ? filters.LastUsed : filters.MostUsed;
             filterTextBox.TextSelected += t => filters.Add2History(filterTextBox.Text);
             filterTextBox.DeleteItem = item => filters.Delete(item);
-            filterTextBox.TextChanged += TextBox_TextChanged;
+            filterTextBox.TextChanged += async (_, _) => await ApplyFilterText();
             filterTextBox.AddHandler(KeyDownEvent, filterTextBox_PreviewKeyDown, RoutingStrategies.Tunnel);
 
             // Configure findTextBox with search terms autocomplete
             findTextBox.SuggestionList = () => CurrentModifiers == KeyModifiers.Control ? searchTerms.LastUsed : searchTerms.MostUsed;
             findTextBox.TextSelected += t => searchTerms.Add2History(findTextBox.Text);
             findTextBox.DeleteItem = item => searchTerms.Delete(item);
+            // Mouse paste and history selection can change the query without a key.
+            // A delayed TextChanged for the text just accepted with Enter is harmless.
+            findTextBox.TextChanged += (_, _) =>
+            {
+                if (Model.LastFind is { } query && query.Text != findTextBox.Text) Model.ClearFind();
+            };
+            caseInsensitive.IsCheckedChanged += (_, _) =>
+            {
+                if (Model.LastFind is { Encoding: not "HEX" }) Model.ClearFind();
+            };
             findTextBox.AddHandler(KeyDownEvent, findTextBox_PreviewKeyDown, RoutingStrategies.Tunnel);
 
             encodingComboBox.SelectionChanged += EncodingComboBox_SelectionChanged;
