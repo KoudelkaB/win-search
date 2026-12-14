@@ -142,7 +142,7 @@ pub fn col_to_byte(line: &str, col: usize) -> usize {
     if col >= line.len() {
         return line.len();
     }
-    if line.is_ascii() {
+    if line.as_bytes()[..col].is_ascii() {
         return col;
     }
     line.char_indices().nth(col).map_or(line.len(), |(index, _)| index)
@@ -151,11 +151,7 @@ pub fn col_to_byte(line: &str, col: usize) -> usize {
 #[inline]
 pub fn byte_to_col(line: &str, byte: usize) -> usize {
     let byte = byte.min(line.len());
-    if line.is_ascii() {
-        byte
-    } else {
-        char_len(&line.as_bytes()[..byte])
-    }
+    char_len(&line.as_bytes()[..byte])
 }
 
 /// The characters `start_col..end_col` of the line (JS `line.slice(start, end)`)
@@ -171,8 +167,11 @@ pub fn cols_to_bytes(line: &str, start_col: usize, end_col: usize) -> (usize, us
         let at = col_to_byte(line, start_col);
         return (at, at);
     }
-    if line.is_ascii() {
-        return (start_col.min(line.len()), end_col.min(line.len()));
+    if end_col >= line.len() {
+        return (col_to_byte(line, start_col), line.len());
+    }
+    if line.as_bytes()[..end_col].is_ascii() {
+        return (start_col, end_col);
     }
     let mut indices = line.char_indices();
     let start = indices.nth(start_col).map_or(line.len(), |(index, _)| index);

@@ -964,7 +964,7 @@ fn viewer_toolbar(ui: &mut egui::Ui, app: &mut App, stage: Option<&Arc<Stage>>) 
                 let row = app.view.hovered_row.filter(|&row| row < stage.len()).map_or_else(|| "—".to_string(), |row| grouped(row as u64 + 1));
                 pill(ui, format!("{} {row} / {}", app.t("Rows"), grouped(stage.len() as u64)));
             }
-            let selection = match (stage, app.selection.map(|selection| selection.normalized())) {
+            let selection = match (stage, app.selection.map(|selection| selection.rectangle())) {
                 (Some(stage), Some(selection)) => {
                     let chars = app.selection_len(stage);
                     app.tf(
@@ -975,7 +975,7 @@ fn viewer_toolbar(ui: &mut egui::Ui, app: &mut App, stage: Option<&Arc<Stage>>) 
                             &grouped(selection.start.col as u64 + 1),
                             &grouped(selection.end.col as u64),
                             &grouped((selection.end.row - selection.start.row + 1) as u64),
-                            &(selection.end.col as i64 - selection.start.col as i64),
+                            &(selection.end.col - selection.start.col),
                             &grouped(chars),
                         ],
                     )

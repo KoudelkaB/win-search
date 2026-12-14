@@ -192,11 +192,13 @@ pub fn cached_stage(cache: &Mutex<StageCache>, raw: &Arc<Stage>, chain: &[&Opera
 /// The stage after the whole chain; every new stage on the way is cached. `on_step` is told
 /// the operation being applied.
 pub fn compute(cache: &Mutex<StageCache>, raw: &Arc<Stage>, chain: &[&Operator], cancel: &Cancel, on_step: &dyn Fn(&Operator)) -> OpResult<Arc<Stage>> {
+    cancel.check()?;
     let links = chain_links(raw, chain);
     let (mut stage, depth) = deepest_cached(&mut cache.lock().unwrap(), raw, &links);
     for (operator, (key, parent, signature)) in chain.iter().zip(links).skip(depth) {
         on_step(operator);
         let computed = Arc::new(ops::apply(&stage, operator, cancel)?);
+        cancel.check()?;
         cache.lock().unwrap().insert(key, parent, signature, computed.clone());
         stage = computed;
     }
@@ -288,8 +290,11 @@ mod tests {
         let cancel = Cancel::new();
         cancel.cancel();
         let chain = active_operators(&operators, Some(0));
-        assert!(compute(&cache, &raw, &chain, &cancel, &|_| {}).is_err());
+        assert!(compute(&cache, &raw, &chain, &cancel, &|_| panic!("canceled before first step")).is_err());
         assert!(cache.lock().unwrap().is_empty());
+        compute(&cache, &raw, &chain, &Cancel::new(), &|_| {}).unwrap();
+        assert!(cached_stage(&cache, &raw, &chain).1);
+        assert!(compute(&cache, &raw, &chain, &cancel, &|_| {}).is_err());
     }
 
     #[test]

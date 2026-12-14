@@ -1,8 +1,8 @@
 //! The selection in the view and the text it stands for.
 
 use crate::operator::Prefill;
-use crate::stage::Stage;
-use crate::text::{as_str, char_len, cols_to_bytes, slice_cols};
+use crate::stage::{EolKind, Rows, Stage};
+use crate::text::{as_str, char_len, col_to_byte, cols_to_bytes, slice_cols};
 use rayon::prelude::*;
 use std::io::Write;
 
@@ -43,6 +43,15 @@ impl Selection {
         }
     }
 
+    /// Top left and bottom right, independently of the direction of the drag.
+    pub fn rectangle(&self) -> Selection {
+        let mut bounds = self.normalized();
+        if bounds.start.col > bounds.end.col {
+            std::mem::swap(&mut bounds.start.col, &mut bounds.end.col);
+        }
+        bounds
+    }
+
     pub fn is_empty(&self) -> bool {
         self.start == self.end
     }
@@ -67,6 +76,23 @@ pub fn selection_text(stage: &Stage, selection: &Selection) -> String {
     let selection = selection.normalized();
     if stage.is_empty() || selection.start.row >= stage.len() {
         return String::new();
+    }
+    if selection.start.row == selection.end.row {
+        return slice_cols(stage.line(selection.start.row), selection.start.col, selection.end.col).to_owned();
+    }
+    // A raw LF range already has the desired separators. Only locate its endpoints.
+    if let Rows::Lines(index) = &stage.rows {
+        if index.eol_kind == EolKind::LfOnly {
+            let bytes = stage.bufs[index.buf as usize].bytes();
+            let offset = |point: Point| {
+                if point.row >= stage.len() {
+                    return index.end as usize;
+                }
+                let (start, end) = index.bounds(point.row, bytes);
+                start + col_to_byte(as_str(&bytes[start..end]), point.col)
+            };
+            return as_str(&bytes[offset(selection.start)..offset(selection.end)]).to_owned();
+        }
     }
     let last = selection.end.row.min(stage.len() - 1);
     let mut out = String::new();
@@ -112,14 +138,14 @@ pub fn selection_chars(stage: &Stage, selection: &Selection) -> u64 {
 
 /// The selected columns of every row of the stage
 pub fn column_text(stage: &Stage, selection: &Selection) -> String {
-    let selection = selection.normalized();
+    let selection = selection.rectangle();
     block_rows(stage, 0, stage.len(), selection.start.col, selection.end.col)
 }
 
 /// The selected rectangle
 pub fn block_text(stage: &Stage, selection: &Selection) -> String {
-    let selection = selection.normalized();
-    block_rows(stage, selection.start.row, (selection.end.row + 1).min(stage.len()), selection.start.col, selection.end.col)
+    let selection = selection.rectangle();
+    block_rows(stage, selection.start.row, selection.end.row.saturating_add(1).min(stage.len()), selection.start.col, selection.end.col)
 }
 
 fn block_rows(stage: &Stage, from_row: usize, to_row: usize, start_col: usize, end_col: usize) -> String {
@@ -138,6 +164,9 @@ fn block_rows(stage: &Stage, from_row: usize, to_row: usize, start_col: usize, e
 
 /// All rows joined by `\n`
 pub fn stage_text(stage: &Stage) -> String {
+    if let Some(text) = stage.contiguous_text() {
+        return text.to_owned();
+    }
     let mut out = String::with_capacity(stage.text_bytes() as usize);
     stage.for_each_row(0..stage.len(), |row, _, line| {
         if row > 0 {
@@ -150,6 +179,10 @@ pub fn stage_text(stage: &Stage) -> String {
 
 /// Writes all rows joined by `\n`, without building the text in memory
 pub fn write_stage(stage: &Stage, writer: &mut impl Write) -> std::io::Result<()> {
+    if let Some(text) = stage.contiguous_text() {
+        writer.write_all(text.as_bytes())?;
+        return writer.flush();
+    }
     let mut writer = std::io::BufWriter::with_capacity(1 << 20, writer);
     stage.try_for_each_row(0..stage.len(), |row, _, line| {
         if row > 0 {
@@ -162,21 +195,39 @@ pub fn write_stage(stage: &Stage, writer: &mut impl Write) -> std::io::Result<()
 
 /// What the selection offers a new operation
 pub fn prefill(stage: Option<&Stage>, selection: Option<&Selection>) -> Prefill {
+    let mut filled = prefill_columns(stage, selection);
+    if let (Some(stage), Some(selection)) = (stage, selection) {
+        filled.selected_text = selection_text(stage, selection);
+    }
+    filled
+}
+
+/// Column operations only need the bounds, even if the whole file is selected.
+pub fn prefill_columns(stage: Option<&Stage>, selection: Option<&Selection>) -> Prefill {
     let max_width = stage.map_or(1, |stage| stage.max_cols.max(1) as usize);
     let (Some(stage), Some(selection)) = (stage, selection) else {
         return Prefill { max_width, ..Default::default() };
     };
     let selection = selection.normalized();
-    let selected_text = selection_text(stage, &selection);
-    let has_selection = !selected_text.is_empty();
+    // Crossing a line break is already a non-empty selection. Otherwise check the
+    // first column against the line, without counting every character of a long line.
+    let has_selection = if selection.start.row >= stage.len() || selection.is_empty() {
+        false
+    } else if selection.start.row < selection.end.row.min(stage.len() - 1) {
+        true
+    } else {
+        let line = stage.line(selection.start.row);
+        col_to_byte(line, selection.start.col) < line.len()
+    };
+    let selection = selection.rectangle();
     Prefill {
         start_row: selection.start.row,
         end_row: selection.end.row,
         start_col: if has_selection { selection.start.col } else { 0 },
-        width: selection.end.col.saturating_sub(selection.start.col),
+        width: selection.end.col - selection.start.col,
         max_width,
         has_selection,
-        selected_text,
+        ..Default::default()
     }
 }
 
@@ -219,6 +270,38 @@ mod tests {
         let mut written = Vec::new();
         write_stage(&stage, &mut written).unwrap();
         assert_eq!(written, stage_text(&stage).into_bytes());
+    }
+
+    #[test]
+    fn copying_and_exporting_preserve_unicode_and_normalize_only_line_breaks() {
+        for eol in ["\n", "\r\n", "\r"] {
+            let input = format!("\u{feff}Žluť{eol}{eol}🍏ö{eol}");
+            let stage = crate::load::source_from_bytes(input.into_bytes(), "a", "a").unwrap().stage;
+            let expected = "Žluť\n\n🍏ö\n";
+            let mut written = Vec::new();
+            write_stage(&stage, &mut written).unwrap();
+            assert_eq!(written, expected.as_bytes());
+            assert_eq!(stage.text_bytes(), expected.len() as u64);
+            assert_eq!(stage_text(&stage), expected);
+            assert_eq!(selection_text(&stage, &select((2, 1), (0, 2))), "uť\n\n🍏");
+            assert_eq!(selection_text(&stage, &select((0, 0), (usize::MAX, 0))), expected);
+            assert_eq!(selection_text(&stage, &select((0, 99), (2, 99))), "\n\n🍏ö");
+        }
+    }
+
+    #[test]
+    fn a_rectangle_can_be_selected_from_any_corner() {
+        let stage = stage_of(&["ž100", "á200", "x", "z400"]);
+        for (start, end) in [((1, 1), (3, 3)), ((3, 3), (1, 1)), ((1, 3), (3, 1)), ((3, 1), (1, 3))] {
+            let selection = select(start, end);
+            assert_eq!(column_text(&stage, &selection), "10\n20\n\n40");
+            assert_eq!(block_text(&stage, &selection), "20\n\n40");
+            let filled = prefill(Some(&stage), Some(&selection));
+            assert_eq!((filled.start_col, filled.width), (1, 2));
+            let columns = prefill_columns(Some(&stage), Some(&selection));
+            assert!(columns.has_selection && columns.selected_text.is_empty());
+            assert_eq!((columns.start_col, columns.width), (1, 2));
+        }
     }
 
     #[test]

@@ -628,8 +628,24 @@ impl Stage {
         }
     }
 
+    /// Raw LF text is already normalized. Skip any prefix outside the indexed region (e.g. a BOM).
+    pub(crate) fn contiguous_text(&self) -> Option<&str> {
+        let Rows::Lines(index) = &self.rows else { return None };
+        if index.eol_kind != EolKind::LfOnly {
+            return None;
+        }
+        if index.is_empty() {
+            return Some("");
+        }
+        let bytes = self.bufs[index.buf as usize].bytes();
+        Some(as_str(&bytes[index.row_start(0, bytes)..index.end as usize]))
+    }
+
     /// Bytes of all rows joined by `\n`
     pub fn text_bytes(&self) -> u64 {
+        if let Some(text) = self.contiguous_text() {
+            return text.len() as u64;
+        }
         let rows = self.len();
         let content: u64 = match &self.rows {
             Rows::Lines(index) => {
@@ -679,7 +695,7 @@ impl Stage {
         Stage::from_spans_with_cols(label, bufs, spans, src, row_ids, sources, None)
     }
 
-    fn from_spans_with_cols(
+    pub(crate) fn from_spans_with_cols(
         label: &'static str,
         bufs: Vec<BufRef>,
         spans: Vec<Span>,

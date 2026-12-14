@@ -37,7 +37,7 @@ impl eframe::App for App {
 /// The application for a window or a test harness.
 pub fn create(ctx: &egui::Context, options: Options) -> App {
     theme::apply(ctx);
-    let mut app = App::new(Options { data_dir: options.data_dir.clone(), ..options.clone() });
+    let mut app = App::new(options);
     app.set_repaint(ctx);
     app
 }

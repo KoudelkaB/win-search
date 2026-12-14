@@ -433,6 +433,22 @@ fn find_walks_the_matches_from_the_find_box() {
 }
 
 #[test]
+fn find_tracks_edited_queries_and_clears_the_result_on_a_new_source() {
+    let (mut harness, files) = with_sample();
+    let app = harness.state_mut();
+    app.find.query = "START".into();
+    assert!(app.find_in_view(true));
+    app.find.query = "žluť".into();
+    assert!(!app.find_in_view(true));
+    assert!(app.find.not_found);
+    app.open_paths(vec![files.write("next.log", "Žluť")], Some(logexplorer::LoadAction::Replace), None);
+    harness.run();
+    assert!(!harness.state().find.not_found);
+    assert!(harness.state_mut().find_in_view(true));
+    assert_eq!(selected(&harness), "Žluť");
+}
+
+#[test]
 fn several_files_ask_how_to_be_combined_and_keep_their_tints() {
     let files = Files::new();
     let (a, b) = (files.write("a.log", "a1\na2\na3"), files.write("b.log", "b1"));
@@ -460,6 +476,54 @@ fn several_files_ask_how_to_be_combined_and_keep_their_tints() {
     harness.run();
     harness.get_by_label("Showing: original");
     assert_eq!(rows(&harness), ["a1", "b1", "a2", "", "a3", "", "b1"]);
+}
+
+#[test]
+fn a_startup_filter_waits_for_the_combine_choice_and_is_discarded_on_cancel() {
+    let files = Files::new();
+    let paths = vec![files.write("a.log", "OK á\r\nok b\r\nOK č"), files.write("b.log", "OK d")];
+    let start = || start_with(Options { files: paths.clone(), filter: Some(("OK".into(), true)), ..options("en") });
+    for (choice, expected) in [("Concat", ["OK á", "OK č", "OK d"]), ("Zip", ["OK á", "OK d", "OK č"])] {
+        let mut harness = start();
+        assert!(harness.state().work.operators.is_empty());
+        harness.get_by_label(choice).click();
+        harness.run();
+        assert_eq!(rows(&harness), expected);
+        assert_eq!(harness.state().work.operators.len(), 1);
+        let source = harness.state().source.as_ref().unwrap();
+        assert_eq!(source.chars, if choice == "Concat" { 19 } else { 21 });
+    }
+
+    let mut harness = start();
+    harness.get_by_label("Cancel load").click();
+    harness.run();
+    harness.state_mut().open_paths(vec![paths[0].clone()], None, None);
+    harness.run();
+    assert!(harness.state().work.operators.is_empty());
+    assert_eq!(rows(&harness), ["OK á", "ok b", "OK č"]);
+}
+
+#[test]
+fn combined_character_counts_follow_zip_padding_and_appended_files() {
+    let files = Files::new();
+    let paths = vec![files.write("a.log", "\u{feff}Ž\r\nkůň\r\n"), files.write("b.log", "\tβ")];
+    let mut harness = start_with(Options { files: paths, combine_zip: Some(false), ..options("en") });
+    let check = |harness: &mut Ui, expected: &str| {
+        harness.run();
+        harness.state_mut().select_whole_stage();
+        let stage = harness.state().stage_now().unwrap();
+        let count = expected.chars().count() as u64;
+        assert_eq!(selected(harness), expected);
+        assert_eq!(harness.state().source.as_ref().unwrap().chars, count);
+        assert_eq!(harness.state_mut().selection_len(&stage), count);
+    };
+    check(&mut harness, "Ž\nkůň\n\n    β");
+    harness.state_mut().zip_loaded_sources();
+    check(&mut harness, "Ž\n    β\nkůň\n\n\n");
+    harness.state_mut().open_paths(vec![files.write("c.log", "")], Some(logexplorer::LoadAction::Append), None);
+    check(&mut harness, "Ž\n    β\nkůň\n\n\n\n");
+    harness.state_mut().flatten_sources();
+    check(&mut harness, "Ž\n    β\nkůň\n\n\n\n");
 }
 
 #[test]

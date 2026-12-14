@@ -3,7 +3,7 @@
 use crate::literal::Needle;
 use crate::selection::Point;
 use crate::stage::{scan_line_end, LineIndex, Rows, Stage};
-use crate::text::{as_str, byte_to_col, col_to_byte};
+use crate::text::{as_str, char_len, col_to_byte};
 use rayon::prelude::*;
 
 const SCAN_BLOCK: usize = 4 << 20;
@@ -19,8 +19,10 @@ pub struct Match {
 }
 
 fn found(stage: &Stage, row: usize, bytes: (usize, usize), wrapped: bool) -> Match {
-    let line = as_str(stage.line_bytes(row));
-    Match { row, start_col: byte_to_col(line, bytes.0), end_col: byte_to_col(line, bytes.1), wrapped }
+    let line = stage.line_bytes(row);
+    let start_col = char_len(&line[..bytes.0]);
+    let end_col = start_col + char_len(&line[bytes.0..bytes.1]);
+    Match { row, start_col, end_col, wrapped }
 }
 
 /// Rounds `target` forward to the start of the next line inside `bytes[..range_end]`.
@@ -110,8 +112,10 @@ pub fn find_forward(stage: &Stage, needle: &Needle, from: Point) -> Option<Match
     if stage.is_empty() || needle.is_empty() {
         return None;
     }
-    let from_byte = col_to_byte(stage.line(from.row), from.col);
-    if let Some(bytes) = needle.find_at(stage.line_bytes(from.row), from_byte) {
+    let from = Point::new(from.row.min(stage.len() - 1), from.col);
+    let line = stage.line_bytes(from.row);
+    let from_byte = col_to_byte(as_str(line), from.col);
+    if let Some(bytes) = needle.find_at(line, from_byte) {
         return Some(found(stage, from.row, bytes, false));
     }
     if !needle.contains_line_break() {
@@ -131,7 +135,7 @@ pub fn find_forward(stage: &Stage, needle: &Needle, from: Point) -> Option<Match
                     return Some(match_at_offset(stage, index, bytes, hit, true));
                 }
             }
-            return needle.find_at(stage.line_bytes(from.row), 0).filter(|bytes| bytes.0 < from_byte).map(|bytes| found(stage, from.row, bytes, true));
+            return needle.find_at(line, 0).filter(|bytes| bytes.0 < from_byte).map(|bytes| found(stage, from.row, bytes, true));
         }
     }
     let first_in = |row: usize| needle.find_at(stage.line_bytes(row), 0);
@@ -159,9 +163,11 @@ pub fn find_backward(stage: &Stage, needle: &Needle, from: Point) -> Option<Matc
     if stage.is_empty() || needle.is_empty() {
         return None;
     }
-    let from_byte = col_to_byte(stage.line(from.row), from.col);
+    let from = Point::new(from.row.min(stage.len() - 1), from.col);
+    let line = stage.line_bytes(from.row);
+    let from_byte = col_to_byte(as_str(line), from.col);
     if from_byte > 0 {
-        if let Some(bytes) = needle.rfind_from(stage.line_bytes(from.row), from_byte - 1) {
+        if let Some(bytes) = needle.rfind_from(line, from_byte - 1) {
             return Some(found(stage, from.row, bytes, false));
         }
     }
@@ -182,10 +188,10 @@ pub fn find_backward(stage: &Stage, needle: &Needle, from: Point) -> Option<Matc
                     return Some(match_at_offset(stage, index, bytes, hit, true));
                 }
             }
-            return needle.rfind_from(stage.line_bytes(from.row), usize::MAX - 64).filter(|bytes| bytes.0 >= from_byte).map(|bytes| found(stage, from.row, bytes, true));
+            return needle.rfind_from(line, usize::MAX).filter(|bytes| bytes.0 >= from_byte).map(|bytes| found(stage, from.row, bytes, true));
         }
     }
-    let last_in = |row: usize| needle.rfind_from(stage.line_bytes(row), usize::MAX - 64);
+    let last_in = |row: usize| needle.rfind_from(stage.line_bytes(row), usize::MAX);
     let near_start = from.row.saturating_sub(NEAR_ROWS);
     for row in (near_start..from.row).rev() {
         if let Some(bytes) = last_in(row) {
@@ -230,6 +236,15 @@ mod tests {
         let single = stage_of(&["only ab"]);
         assert_eq!(find_forward(&single, &needle, at(0, 7)), hit(0, 5, true));
         assert_eq!(find_backward(&single, &needle, at(0, 5)), hit(0, 5, true));
+    }
+
+    #[test]
+    fn find_clamps_a_cursor_from_a_larger_view_and_counts_unicode_columns() {
+        let stage = stage_of(&["šíp", "ž🍏 ŠÍP"]);
+        let needle = Needle::new("šíp", false);
+        let from = Point::new(usize::MAX, usize::MAX);
+        assert_eq!(find_forward(&stage, &needle, from), Some(Match { row: 0, start_col: 0, end_col: 3, wrapped: true }));
+        assert_eq!(find_backward(&stage, &needle, from), Some(Match { row: 1, start_col: 3, end_col: 6, wrapped: false }));
     }
 
     #[test]

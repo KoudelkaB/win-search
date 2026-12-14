@@ -11,8 +11,8 @@ use logexplorer_core::ops::diff::uses_expanded_output;
 use logexplorer_core::ops::filter::FilterMatcher;
 use logexplorer_core::pipeline::{active_operators, cached_stage, compute, StageCache};
 use logexplorer_core::profiles::{ProfileStore, WorkingSet, IMPLICIT_PROFILE_NAME};
-use logexplorer_core::selection::{block_text, column_text, prefill, selection_chars, selection_text, stage_text, Point, Selection};
-use logexplorer_core::stage::Stage;
+use logexplorer_core::selection::{block_text, column_text, prefill, prefill_columns, selection_chars, selection_text, stage_text, Point, Selection};
+use logexplorer_core::stage::{RowIds, Stage, NO_ROW};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
@@ -84,6 +84,16 @@ pub struct Find {
     pub not_found: bool,
     /// The find box asks for the keyboard on the next frame
     pub focus: bool,
+    compiled: Option<(String, bool, Needle)>,
+}
+
+impl Find {
+    fn needle(&mut self) -> &Needle {
+        if self.compiled.as_ref().is_none_or(|(text, case, _)| text != &self.query || *case != self.case_sensitive) {
+            self.compiled = Some((self.query.clone(), self.case_sensitive, Needle::new(&self.query, self.case_sensitive)));
+        }
+        &self.compiled.as_ref().unwrap().2
+    }
 }
 
 /// A question that needs a typed answer or a yes.
@@ -105,6 +115,7 @@ pub enum Prompt {
 pub struct PendingLoad {
     pub incoming: Vec<TextSource>,
     pub has_existing: bool,
+    filter: Option<(String, bool)>,
 }
 
 struct ComputeJob {
@@ -166,8 +177,8 @@ pub struct App {
     pub(crate) dialog_result: Option<Receiver<(FileDialogKind, Option<Vec<PathBuf>>)>>,
     cache: Arc<Mutex<StageCache>>,
     job: Option<ComputeJob>,
-    /// The chain that failed and why: not started again until it changes
-    failed: Option<(String, String)>,
+    /// The chain that failed is not started again until it changes.
+    failed: Option<String>,
     loader: Option<LoadJob>,
     storage: Storage,
     synchronous: bool,
@@ -188,8 +199,8 @@ pub enum FileDialogKind {
 impl App {
     pub fn new(options: Options) -> Self {
         let requested: Vec<String> =
-            options.language.clone().into_iter().chain(["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|name| std::env::var(name).ok())).chain(system_language()).collect();
-        let storage = Storage::new(options.data_dir.clone());
+            options.language.into_iter().chain(["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|name| std::env::var(name).ok())).chain(system_language()).collect();
+        let storage = Storage::new(options.data_dir);
         let mut profiles = storage.load_profiles();
         // The pipeline of the last session waits as the profile "Last"; this one starts empty
         if let Some(last) = storage.load_working_set() {
@@ -288,22 +299,42 @@ impl App {
     /// the way to it while the rest is computed in the background.
     pub fn stage(&mut self) -> Option<Arc<Stage>> {
         let raw = self.source.as_ref()?.raw.clone();
-        self.poll_job();
-        let signature = self.chain_signature(&raw);
+        self.poll_job(&raw);
         let (stage, complete) = {
             let chain = active_operators(&self.work.operators, self.work.selected_index());
             cached_stage(&self.cache, &raw, &chain)
         };
-        // A chain that failed is not tried again until it changes
-        let stage = if complete || self.failed.as_ref().is_some_and(|(chain, _)| *chain == signature) {
+        let stage = if complete {
+            if let Some(job) = self.job.take() {
+                job.cancel.cancel();
+            }
             stage
-        } else if self.synchronous {
+        } else {
+            self.compute_missing(raw, stage)
+        };
+        if stage.id != self.last_stage {
+            self.last_stage = stage.id;
+            // The selection and find status belong to the previous result.
+            self.clear_selection();
+            self.find_query_changed();
+            self.clamp_to(&stage);
+        }
+        Some(stage)
+    }
+
+    /// Only build a full job signature when the cache cannot serve the view.
+    fn compute_missing(&mut self, raw: Arc<Stage>, stage: Arc<Stage>) -> Arc<Stage> {
+        let signature = self.chain_signature(&raw);
+        if self.failed.as_ref() == Some(&signature) {
+            return stage;
+        }
+        if self.synchronous {
             let chain = active_operators(&self.work.operators, self.work.selected_index());
             match compute(&self.cache, &raw, &chain, &Cancel::new(), &|_| {}) {
                 Ok(stage) => stage,
                 Err(error) => {
                     let message = self.i18n.error(&error);
-                    self.failed = Some((signature, message.clone()));
+                    self.failed = Some(signature);
                     self.handle_error(message);
                     stage
                 }
@@ -313,19 +344,7 @@ impl App {
                 self.start_job(raw, signature);
             }
             stage
-        };
-        if complete {
-            if let Some(job) = self.job.take() {
-                job.cancel.cancel();
-            }
         }
-        if stage.id != self.last_stage {
-            self.last_stage = stage.id;
-            // The selection's row and column coordinates belong to the previous result.
-            self.clear_selection();
-            self.clamp_to(&stage);
-        }
-        Some(stage)
     }
 
     /// The stage shown now, without starting any computation
@@ -363,18 +382,18 @@ impl App {
         self.job = Some(job);
     }
 
-    fn poll_job(&mut self) {
+    fn poll_job(&mut self, raw: &Stage) {
         let Some(job) = &self.job else { return };
         let Some(outcome) = job.result.lock().unwrap().take() else { return };
-        let chain = job.chain.clone();
-        self.job = None;
+        let job = self.job.take().unwrap();
         match outcome {
             Ok(()) | Err(OpError::Canceled) => {}
-            Err(error) => {
+            Err(error) if job.chain == self.chain_signature(raw) => {
                 let message = self.i18n.error(&error);
-                self.failed = Some((chain, message.clone()));
+                self.failed = Some(job.chain);
                 self.handle_error(message);
             }
+            Err(_) => {} // The user already changed the operation or switched views.
         }
     }
 
@@ -523,7 +542,11 @@ impl App {
     pub fn select_whole_stage(&mut self) {
         let Some(stage) = self.stage_now().filter(|stage| !stage.is_empty()) else { return };
         let last = Point::new(stage.len() - 1, stage.line_cols(stage.len() - 1));
-        self.selection = Some(Selection::new(Point::default(), last));
+        let selection = Selection::new(Point::default(), last);
+        self.selection = Some(selection);
+        if let Some(source) = self.source.as_ref().filter(|source| source.raw.id == stage.id) {
+            self.selection_chars = Some((stage.id, selection, source.chars));
+        }
         self.cursor = last;
     }
 
@@ -568,7 +591,13 @@ impl App {
 
     pub fn add_operator(&mut self, op_type: OpType) {
         let stage = self.stage_now();
-        let filled = prefill(stage.as_deref(), self.selection.as_ref());
+        let filled = match op_type {
+            OpType::Unique | OpType::Join => Default::default(),
+            OpType::Extract => prefill_columns(stage.as_deref(), self.selection.as_ref()),
+            // Value inference treats any multiline selection as text.
+            OpType::Diff if self.selection.is_some_and(|s| s.start.row != s.end.row) => prefill_columns(stage.as_deref(), self.selection.as_ref()),
+            _ => prefill(stage.as_deref(), self.selection.as_ref()),
+        };
         let id = self.work.take_id();
         let mut operator = create_default(id, op_type, Some(&filled));
         if let OpKind::Diff(diff) = &mut operator.kind {
@@ -583,7 +612,7 @@ impl App {
     /// A numeric diff needs one more column for its sign: taken left of the selection when
     /// there is a space, else right of it
     fn expand_selection_for_diff(&mut self, stage: Option<&Stage>) -> &'static str {
-        let (Some(stage), Some(selection)) = (stage, self.selection.map(|selection| selection.normalized())) else { return "right" };
+        let (Some(stage), Some(selection)) = (stage, self.selection.map(|selection| selection.rectangle())) else { return "right" };
         let space_on_the_left = selection.start.col > 0
             && (selection.start.row..=selection.end.row.min(stage.len().saturating_sub(1)))
                 .all(|row| logexplorer_core::text::slice_cols(stage.line(row), selection.start.col - 1, selection.start.col).chars().all(char::is_whitespace));
@@ -598,7 +627,7 @@ impl App {
 
     pub fn add_collect_pipeline(&mut self) {
         let stage = self.stage_now();
-        let filled = prefill(stage.as_deref(), self.selection.as_ref());
+        let filled = prefill_columns(stage.as_deref(), self.selection.as_ref());
         let operators = [OpType::Extract, OpType::Unique, OpType::Join].map(|op_type| create_default(self.work.take_id(), op_type, Some(&filled))).to_vec();
         self.insert_after_selected(operators, 0);
         self.changed();
@@ -656,12 +685,11 @@ impl App {
     /// Enter, plus and minus: the selection becomes an include or exclude text of the selected
     /// Filter, or of a new Filter after the selected operation
     pub fn apply_selection_to_filter(&mut self, exclude: bool) {
-        let stage = self.stage_now();
-        let filled = prefill(stage.as_deref(), self.selection.as_ref());
-        if filled.selected_text.is_empty() {
+        let text = self.selected_text();
+        if text.is_empty() {
             return;
         }
-        let clause = Clause::new(&filled.selected_text);
+        let clause = Clause { text, case_sensitive: false };
         if let Some(OpKind::Filter(filter)) = self.work.selected_index().map(|index| &mut self.work.operators[index].kind) {
             if exclude {
                 filter.exclude.push(clause)
@@ -672,11 +700,13 @@ impl App {
             return;
         }
         let id = self.work.take_id();
-        let mut operator = create_default(id, OpType::Filter, Some(&filled));
-        if exclude {
-            if let OpKind::Filter(filter) = &mut operator.kind {
+        let mut operator = create_default(id, OpType::Filter, None);
+        if let OpKind::Filter(filter) = &mut operator.kind {
+            if exclude {
                 filter.include.clear();
                 filter.exclude.push(clause);
+            } else {
+                filter.include = vec![clause];
             }
         }
         self.insert_after_selected(vec![operator], 0);
@@ -695,8 +725,8 @@ impl App {
 
     /// The text a new filter clause starts with
     pub fn selected_text(&self) -> String {
-        let stage = self.stage_now();
-        prefill(stage.as_deref(), self.selection.as_ref()).selected_text
+        let Some(selection) = self.selection else { return String::new() };
+        self.stage_now().map_or_else(String::new, |stage| selection_text(&stage, &selection))
     }
 
     /// Double-click with several files loaded: a Filter that keeps only the row's file
@@ -834,10 +864,8 @@ impl App {
             }
             None => self.cursor,
         };
-        let row = from.row.min(stage.len().saturating_sub(1));
-        let from = Point::new(row, from.col.min(stage.line_cols(row)));
-        let needle = Needle::new(&self.find.query, self.find.case_sensitive);
-        let found = if forward { find_forward(&stage, &needle, from) } else { find_backward(&stage, &needle, from) };
+        let needle = self.find.needle();
+        let found = if forward { find_forward(&stage, needle, from) } else { find_backward(&stage, needle, from) };
         let Some(found) = found else {
             self.set_find_status("No matches", true);
             self.set_status_text(self.tf("No match for '{0}'.", &[&self.find.query]));
@@ -1116,13 +1144,17 @@ impl App {
         if let Some(loader) = self.loader.take() {
             loader.cancel.cancel();
         }
+        self.pending_load = None;
         self.drop_note = Some((self.tf("Loading files: {0}…", &[&paths.len()]), false));
         let progress = Arc::new(LoadProgress::default());
-        progress.total.store(load::total_size(&paths), std::sync::atomic::Ordering::Relaxed);
         let cancel = Cancel::new();
         let read = {
             let (progress, cancel) = (progress.clone(), cancel.clone());
-            move || paths.iter().map(|path| load::read_source(path, &progress, &cancel).map_err(|error| format!("{} - {error}", path.display()))).collect()
+            move || {
+                let remaining = || paths.iter().take_while(|_| !cancel.is_canceled());
+                progress.total.store(load::total_size(remaining()), std::sync::atomic::Ordering::Relaxed);
+                remaining().map(|path| load::read_source(path, &progress, &cancel).map_err(|error| format!("{} - {error}", path.display()))).collect()
+            }
         };
         if self.synchronous {
             let results = read();
@@ -1172,17 +1204,7 @@ impl App {
             }
         }
         if !sources.is_empty() {
-            self.incoming(sources, action);
-            if let (Some((text, case_sensitive)), true) = (filter.filter(|(text, _)| !text.is_empty()), self.pending_load.is_none() && self.source.is_some()) {
-                let id = self.work.take_id();
-                let mut operator = create_default(id, OpType::Filter, None);
-                if let OpKind::Filter(filter) = &mut operator.kind {
-                    filter.include = vec![Clause { text, case_sensitive }];
-                }
-                self.work.selected_operator_id = Some(id);
-                self.work.operators.push(operator);
-                self.changed();
-            }
+            self.incoming(sources, action, filter);
         }
         if !unreadable.is_empty() {
             // One unreadable file must not hide the others
@@ -1202,7 +1224,7 @@ impl App {
             return;
         }
         match load::source_from_text(text, "Clipboard", "Clipboard") {
-            Ok(source) => self.incoming(vec![source], None),
+            Ok(source) => self.incoming(vec![source], None, None),
             Err(error) => {
                 let message = self.i18n.error(&error);
                 self.handle_error(message);
@@ -1210,12 +1232,12 @@ impl App {
         }
     }
 
-    fn incoming(&mut self, incoming: Vec<TextSource>, action: Option<LoadAction>) {
-        let has_existing = self.source.is_some();
+    fn incoming(&mut self, incoming: Vec<TextSource>, action: Option<LoadAction>, filter: Option<(String, bool)>) {
+        let load = PendingLoad { incoming, has_existing: self.source.is_some(), filter };
         match action {
-            Some(action) => self.apply_incoming(incoming, action, action == LoadAction::ReplaceAppend),
-            None if !has_existing && incoming.len() == 1 => self.apply_incoming(incoming, LoadAction::Replace, false),
-            None => self.pending_load = Some(PendingLoad { incoming, has_existing }),
+            Some(action) => self.apply_incoming(load, action, action == LoadAction::ReplaceAppend),
+            None if !load.has_existing && load.incoming.len() == 1 => self.apply_incoming(load, LoadAction::Replace, false),
+            None => self.pending_load = Some(load),
         }
     }
 
@@ -1223,7 +1245,7 @@ impl App {
     pub fn resolve_load(&mut self, action: Option<LoadAction>) {
         let Some(pending) = self.pending_load.take() else { return };
         match action {
-            Some(action) => self.apply_incoming(pending.incoming, action, false),
+            Some(action) => self.apply_incoming(pending, action, false),
             None => self.set_status("Load canceled."),
         }
     }
@@ -1236,14 +1258,31 @@ impl App {
         }
     }
 
-    fn apply_incoming(&mut self, incoming: Vec<TextSource>, action: LoadAction, offer_zip: bool) {
-        let incoming_names: Vec<&str> = incoming.iter().map(|source| source.name.as_str()).collect();
-        let incoming_label = self.summarize_names(&incoming_names);
-        if action == LoadAction::Replace && incoming.len() == 1 {
+    fn apply_incoming(&mut self, load: PendingLoad, action: LoadAction, offer_zip: bool) {
+        let PendingLoad { incoming, filter, .. } = load;
+        if incoming.len() == 1 && matches!(action, LoadAction::Replace | LoadAction::ReplaceAppend | LoadAction::ReplaceZip) {
             let source = incoming.into_iter().next().unwrap();
-            self.show_source(source.stage, incoming_label, source.encoding, source.chars);
+            self.show_source(source.stage, source.name, source.encoding, source.chars);
+        } else if let Err(error) = self.combine_sources(&incoming, action, offer_zip) {
+            let message = self.i18n.error(&error);
+            self.handle_error(message);
             return;
         }
+        if let Some((text, case_sensitive)) = filter.filter(|(text, _)| !text.is_empty()) {
+            let id = self.work.take_id();
+            let mut operator = create_default(id, OpType::Filter, None);
+            if let OpKind::Filter(filter) = &mut operator.kind {
+                filter.include = vec![Clause { text, case_sensitive }];
+            }
+            self.work.selected_operator_id = Some(id);
+            self.work.operators.push(operator);
+            self.changed();
+        }
+    }
+
+    fn combine_sources(&mut self, incoming: &[TextSource], action: LoadAction, offer_zip: bool) -> Result<(), OpError> {
+        let incoming_names: Vec<&str> = incoming.iter().map(|source| source.name.as_str()).collect();
+        let incoming_label = self.summarize_names(&incoming_names);
         let replaces = matches!(action, LoadAction::Replace | LoadAction::ReplaceAppend | LoadAction::ReplaceZip);
         let zips = matches!(action, LoadAction::Zip | LoadAction::ReplaceZip);
         let existing = self.source.as_ref().filter(|_| !replaces);
@@ -1259,7 +1298,7 @@ impl App {
         encodings.sort_unstable();
         encodings.dedup();
         let encoding = if encodings.len() == 1 { encodings[0].to_string() } else { "mixed".to_string() };
-        let merged = {
+        let stage = {
             let mut bundles: Vec<Bundle> = existing.iter().map(|source| Bundle::of(&source.raw)).collect();
             bundles.extend(incoming.iter().map(|source| Bundle::of(&source.stage)));
             if zips {
@@ -1267,22 +1306,16 @@ impl App {
             } else {
                 load::merge_append(&bundles)
             }
-        };
-        match merged {
-            Ok(stage) => {
-                let chars = stage_chars(&stage);
-                let count = incoming.len();
-                self.show_source(stage, name, encoding, chars);
-                if offer_zip {
-                    self.offer_zip = true;
-                    self.set_status_text(self.tf("Loaded {0} files one after another.", &[&count]));
-                }
-            }
-            Err(error) => {
-                let message = self.i18n.error(&error);
-                self.handle_error(message);
-            }
+        }?;
+        // Every input row is kept once. Only the number of separators changes, including Zip padding.
+        let content = existing.map_or(0, |source| source.chars - separators(&source.raw)) + incoming.iter().map(|source| source.chars - separators(&source.stage)).sum::<u64>();
+        let chars = content + separators(&stage);
+        self.show_source(stage, name, encoding, chars);
+        if offer_zip {
+            self.offer_zip = true;
+            self.set_status_text(self.tf("Loaded {0} files one after another.", &[&incoming.len()]));
         }
+        Ok(())
     }
 
     pub fn close_source(&mut self) {
@@ -1337,7 +1370,7 @@ impl App {
             Ok(stage) => {
                 // Only the order of the rows changes: the view stays at the selected operation
                 let selected = self.work.selected_operator_id;
-                let chars = stage_chars(&stage);
+                let chars = source.chars - separators(&source.raw) + separators(&stage);
                 self.show_source(stage, name, encoding, chars);
                 self.work.selected_operator_id = selected.filter(|id| self.work.index_of(*id).is_some());
             }
@@ -1372,21 +1405,23 @@ impl App {
     }
 }
 
-fn stage_chars(stage: &Stage) -> u64 {
-    use rayon::prelude::*;
-    (0..stage.len()).into_par_iter().with_min_len(1 << 14).map(|row| stage.line_cols(row) as u64).sum::<u64>() + stage.len().saturating_sub(1) as u64
+fn separators(stage: &Stage) -> u64 {
+    stage.len().saturating_sub(1) as u64
 }
 
 /// The row of `stage` that came from original row `row_id`, else the nearest original row
 fn find_row_by_id(stage: &Stage, row_id: u32, fallback_row: usize) -> usize {
     let fallback = fallback_row.min(stage.len().saturating_sub(1));
+    if matches!(stage.row_ids, RowIds::Identity) {
+        return if row_id == NO_ROW { fallback } else { (row_id as usize).min(stage.len().saturating_sub(1)) };
+    }
     let mut closest: Option<(u64, usize, usize)> = None;
     for row in 0..stage.len() {
         let candidate = stage.row_id(row);
         if candidate == row_id {
             return row;
         }
-        if candidate == logexplorer_core::stage::NO_ROW || row_id == logexplorer_core::stage::NO_ROW {
+        if candidate == NO_ROW || row_id == NO_ROW {
             continue;
         }
         let key = ((candidate as i64 - row_id as i64).unsigned_abs(), row.abs_diff(fallback), row);

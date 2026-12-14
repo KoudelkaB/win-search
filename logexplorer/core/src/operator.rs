@@ -372,7 +372,7 @@ pub fn create_default(id: u64, op_type: OpType, prefill: Option<&Prefill>) -> Op
     let has_selection = prefill.is_some_and(|prefill| prefill.has_selection);
     let selected = prefill.map_or("", |prefill| prefill.selected_text.as_str());
     let default_length = if has_selection { prefill.map_or(0, |prefill| prefill.width) } else { prefill.map_or(0, |prefill| prefill.max_width) }.max(1) as u64;
-    let default_type = if has_selection { infer_value_type(selected) } else { ValueType::String };
+    let default_type = || if has_selection { infer_value_type(selected) } else { ValueType::String };
     let pos = prefill.map_or(0, |prefill| prefill.start_col) as u64;
     let kind = match op_type {
         OpType::Filter => OpKind::Filter(FilterOp { include: vec![Clause::new(selected)], exclude: Vec::new(), sources: Vec::new() }),
@@ -383,10 +383,10 @@ pub fn create_default(id: u64, op_type: OpType, prefill: Option<&Prefill>) -> Op
             len: default_length,
             anchor: selected.to_string(),
             anchor_side: AnchorSide::After,
-            value_type: default_type,
+            value_type: default_type(),
             order: SortOrder::Asc,
         }),
-        OpType::Diff => OpKind::Diff(DiffOp { pos, len: default_length, value_type: default_type, invert: false, output_extend: None }),
+        OpType::Diff => OpKind::Diff(DiffOp { pos, len: default_length, value_type: default_type(), invert: false, output_extend: None }),
         OpType::Extract => {
             let start_row = if has_selection { prefill.map_or(0, |prefill| prefill.start_row) + 1 } else { 1 } as u64;
             let end_row = if has_selection { prefill.map_or(0, |prefill| prefill.end_row) as u64 + 1 } else { start_row };

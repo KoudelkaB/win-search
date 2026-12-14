@@ -5,7 +5,6 @@
 //! and invalid UTF-8 need a converted copy, and then the bytes read are released.
 
 use crate::cancel::{Cancel, OpError, OpResult};
-use crate::ops::par_chunks;
 use crate::stage::{EolKind, LineIndex, RowIds, SourceDesc, SrcIds, Stage, Starts, LINE_INDEX_STRIDE, NO_SRC};
 use crate::text::{char_len, Buf, BufRef, Span};
 use rayon::prelude::*;
@@ -490,9 +489,11 @@ pub fn stage_from_text(text: String, name: &str, path: &str) -> Stage {
 
 fn read_file(path: &Path, progress: &LoadProgress, cancel: &Cancel) -> OpResult<Vec<u8>> {
     const READ_CHUNK: usize = 16 << 20;
+    cancel.check()?;
     let io_error = |error: std::io::Error| OpError::Msg(error.to_string());
     let mut file = std::fs::File::open(path).map_err(io_error)?;
     let length = file.metadata().map_err(io_error)?.len() as usize;
+    cancel.check()?;
     let mut data = Vec::new();
     data.try_reserve_exact(length).map_err(|_| OpError::msg("Not enough memory to load the file."))?;
     // Fill the exact preallocated capacity in large chunks without overshooting into a reallocation.
@@ -533,8 +534,8 @@ pub fn read_source(path: &Path, progress: &LoadProgress, cancel: &Cancel) -> OpR
 }
 
 /// Total size of the files, for the progress display
-pub fn total_size(paths: &[std::path::PathBuf]) -> u64 {
-    paths.iter().filter_map(|path| std::fs::metadata(path).ok()).map(|meta| meta.len()).sum()
+pub fn total_size(paths: impl IntoIterator<Item = impl AsRef<Path>>) -> u64 {
+    paths.into_iter().filter_map(|path| std::fs::metadata(path).ok()).map(|meta| meta.len()).sum()
 }
 
 // --- combining sources ------------------------------------------------------------------------
@@ -554,6 +555,7 @@ impl<'a> Bundle<'a> {
 struct Prepared {
     bufs: Vec<BufRef>,
     sources: Vec<SourceDesc>,
+    max_cols: u64,
     /// Per bundle: what to add to its buffer and source ids
     offsets: Vec<(u16, u16)>,
 }
@@ -576,7 +578,9 @@ fn prepare(bundles: &[Bundle]) -> OpResult<Prepared> {
     if bufs.is_empty() {
         bufs.push(Buf::new(Vec::new()));
     }
-    Ok(Prepared { bufs, sources, offsets })
+    // Both forms of combining keep every input row and only add empty padding.
+    let max_cols = bundles.iter().map(|bundle| bundle.stage.max_cols).max().unwrap_or(0);
+    Ok(Prepared { bufs, sources, max_cols, offsets })
 }
 
 fn remap(span: Span, buf_offset: u16) -> Span {
@@ -593,108 +597,106 @@ fn remap_src(src: u16, src_offset: u16) -> u16 {
 
 fn combined(prepared: Prepared, spans: Vec<Span>, src: Vec<u16>) -> Stage {
     let src = if prepared.sources.len() <= 1 { SrcIds::Uniform(0) } else { SrcIds::PerRow(Arc::new(src)) };
-    Stage::from_spans("Raw", prepared.bufs, spans, src, RowIds::Identity, Arc::new(prepared.sources))
+    Stage::from_spans_with_cols("Raw", prepared.bufs, spans, src, RowIds::Identity, Arc::new(prepared.sources), Some(prepared.max_cols))
 }
+
+fn combined_len(total: Option<usize>) -> OpResult<usize> {
+    total.filter(|&len| len < u32::MAX as usize).ok_or_else(|| OpError::msg("The sources have too many lines."))
+}
+
+/// Fill one output column directly, walking the source sequentially even for sparse line indexes.
+/// Append has a stride of one. Zip has one column per bundle and pads short columns with empty spans.
+fn fill_column(bundle: &Bundle, (buf_offset, src_offset): (u16, u16), first: usize, stride: usize, spans: &mut [Span], src: &mut [u16]) {
+    let stage = bundle.stage;
+    let first = first.min(stage.len());
+    let rows = spans.len().div_ceil(stride).min(stage.len() - first);
+    stage.for_each_row(first..first + rows, |row, span, _| {
+        let out = (row - first) * stride;
+        spans[out] = remap(span, buf_offset);
+        src[out] = remap_src(stage.src(row), src_offset);
+    });
+    for out in (rows * stride..src.len()).step_by(stride) {
+        src[out] = remap_src(bundle.fallback_src, src_offset);
+    }
+}
+
+const MERGE_CHUNK: usize = 1 << 14;
 
 /// The bundles one after another.
 pub fn merge_append(bundles: &[Bundle]) -> OpResult<Stage> {
     let prepared = prepare(bundles)?;
-    let total: usize = bundles.iter().map(|bundle| bundle.stage.len()).sum();
-    if total > u32::MAX as usize - 1 {
-        return Err(OpError::msg("The sources have too many lines."));
-    }
-    let mut spans = Vec::with_capacity(total);
-    let mut src = Vec::with_capacity(total);
-    let cancel = Cancel::new();
-    for (bundle, &(buf_offset, src_offset)) in bundles.iter().zip(&prepared.offsets) {
-        let stage = bundle.stage;
-        let chunks = par_chunks(stage.len(), &cancel, |range| {
-            let mut chunk_spans = Vec::with_capacity(range.len());
-            let mut chunk_src = Vec::with_capacity(range.len());
-            stage.for_each_row(range, |row, span, _| {
-                chunk_spans.push(remap(span, buf_offset));
-                chunk_src.push(remap_src(stage.src(row), src_offset));
-            });
-            Ok((chunk_spans, chunk_src))
-        })?;
-        for (chunk_spans, chunk_src) in chunks {
-            spans.extend_from_slice(&chunk_spans);
-            src.extend_from_slice(&chunk_src);
-        }
+    let total = combined_len(bundles.iter().try_fold(0usize, |sum, bundle| sum.checked_add(bundle.stage.len())))?;
+    let mut spans = vec![Span::EMPTY; total];
+    let mut src = vec![0; total];
+    let mut start = 0;
+    for (bundle, &offset) in bundles.iter().zip(&prepared.offsets) {
+        let end = start + bundle.stage.len();
+        spans[start..end].par_chunks_mut(MERGE_CHUNK).zip(src[start..end].par_chunks_mut(MERGE_CHUNK)).enumerate().for_each(|(chunk, (spans, src))| {
+            fill_column(bundle, offset, chunk * MERGE_CHUNK, 1, spans, src);
+        });
+        start = end;
     }
     Ok(combined(prepared, spans, src))
 }
 
 /// The bundles interleaved row by row; a bundle with no more rows gives empty rows.
 pub fn merge_zip(bundles: &[Bundle]) -> OpResult<Stage> {
+    if bundles.len() < 2 {
+        return merge_append(bundles);
+    }
     let prepared = prepare(bundles)?;
     let longest = bundles.iter().map(|bundle| bundle.stage.len()).max().unwrap_or(0);
-    let total = longest * bundles.len();
-    if total > u32::MAX as usize - 1 {
-        return Err(OpError::msg("The sources have too many lines."));
-    }
-    if longest >= 16_384 {
-        for bundle in bundles {
-            bundle.stage.ensure_random_access();
-        }
-    }
     let width = bundles.len();
-    let offsets = &prepared.offsets;
-    let rows: Vec<(Span, u16)> = (0..total)
-        .into_par_iter()
-        .with_min_len(1 << 14)
-        .map(|index| {
-            let (row, which) = (index / width, index % width);
-            let stage = bundles[which].stage;
-            let (buf_offset, src_offset) = offsets[which];
-            if row < stage.len() {
-                (remap(stage.span(row), buf_offset), remap_src(stage.src(row), src_offset))
-            } else {
-                (Span::EMPTY, remap_src(bundles[which].fallback_src, src_offset))
-            }
-        })
-        .collect();
-    let (spans, src): (Vec<Span>, Vec<u16>) = rows.into_par_iter().unzip();
+    let total = combined_len(longest.checked_mul(width))?;
+    let mut spans = vec![Span::EMPTY; total];
+    let mut src = vec![0; total];
+    let height = (MERGE_CHUNK / width).max(1);
+    let step = height * width;
+    spans.par_chunks_mut(step).zip(src.par_chunks_mut(step)).enumerate().for_each(|(chunk, (spans, src))| {
+        for (column, (bundle, &offset)) in bundles.iter().zip(&prepared.offsets).enumerate() {
+            fill_column(bundle, offset, chunk * height, width, &mut spans[column..], &mut src[column..]);
+        }
+    });
     Ok(combined(prepared, spans, src))
 }
 
 /// The rows of each source interleaved (after files were loaded one after another).
 pub fn rezip_by_source(stage: &Stage) -> OpResult<Stage> {
     let count = stage.sources.len();
-    let mut per_source: Vec<Vec<Span>> = vec![Vec::new(); count];
-    stage.for_each_row(0..stage.len(), |row, span, _| {
-        if let Some(rows) = per_source.get_mut(stage.src(row) as usize) {
-            rows.push(span);
-        }
-    });
-    let longest = per_source.iter().map(Vec::len).max().unwrap_or(0);
-    let mut spans = Vec::with_capacity(longest * count);
-    let mut src = Vec::with_capacity(longest * count);
-    for row in 0..longest {
-        for (source, rows) in per_source.iter().enumerate() {
-            spans.push(rows.get(row).copied().unwrap_or(Span::EMPTY));
-            src.push(source as u16);
+    let mut lengths = vec![0usize; count];
+    for row in 0..stage.len() {
+        if let Some(length) = lengths.get_mut(stage.src(row) as usize) {
+            *length += 1;
         }
     }
-    let src = if count <= 1 { SrcIds::Uniform(0) } else { SrcIds::PerRow(Arc::new(src)) };
-    Ok(Stage::from_spans("Raw", stage.bufs.clone(), spans, src, RowIds::Identity, stage.sources.clone()))
+    let longest = lengths.iter().copied().max().unwrap_or(0);
+    let total = combined_len(longest.checked_mul(count))?;
+    let max_cols = (lengths.iter().sum::<usize>() == stage.len()).then_some(stage.max_cols);
+    let mut spans = vec![Span::EMPTY; total];
+    let mut next = vec![0; count];
+    stage.for_each_row(0..stage.len(), |row, span, _| {
+        let column = stage.src(row) as usize;
+        if let Some(position) = next.get_mut(column) {
+            spans[*position * count + column] = span;
+            *position += 1;
+        }
+    });
+    let src = if count <= 1 {
+        SrcIds::Uniform(0)
+    } else {
+        let columns: Vec<u16> = (0..count as u16).collect();
+        SrcIds::PerRow(Arc::new(columns.repeat(longest)))
+    };
+    Ok(Stage::from_spans_with_cols("Raw", stage.bufs.clone(), spans, src, RowIds::Identity, stage.sources.clone(), max_cols))
 }
 
 /// The same rows as one source called `name`.
 pub fn flatten_sources(stage: &Stage, name: &str) -> Stage {
-    let cancel = Cancel::new();
-    let chunks = par_chunks(stage.len(), &cancel, |range| {
-        let mut chunk_spans = Vec::with_capacity(range.len());
-        stage.for_each_row(range, |_, span, _| chunk_spans.push(span));
-        Ok(chunk_spans)
-    })
-    .unwrap();
-    let mut spans = Vec::with_capacity(stage.len());
-    for chunk in chunks {
-        spans.extend_from_slice(&chunk);
-    }
-    let source = SourceDesc::new(name, name, 0);
-    Stage::from_spans("Raw", stage.bufs.clone(), spans, SrcIds::Uniform(0), RowIds::Identity, Arc::new(vec![source]))
+    let mut flat = stage.copy_as("Raw");
+    flat.src = SrcIds::Uniform(0);
+    flat.row_ids = RowIds::Identity;
+    flat.sources = Arc::new(vec![SourceDesc::new(name, name, 0)]);
+    flat
 }
 
 #[cfg(test)]
@@ -812,6 +814,49 @@ mod tests {
     }
 
     #[test]
+    fn direct_and_deferred_zip_agree_across_chunks_without_expanding_the_sparse_index() {
+        let a = stage_from_text("a\r\n".repeat(DENSE_THRESHOLD + 11) + "last", "a", "a");
+        let b = stage_of(&["žluťoučký", "b"]);
+        let c = stage_from_text("c\n".repeat(MERGE_CHUNK), "c", "c");
+        let bundles = [Bundle::of(&a), Bundle::of(&b), Bundle::of(&c)];
+        let crate::stage::Rows::Lines(index) = &a.rows else { panic!() };
+        let before = index.heap_bytes();
+        let direct = merge_zip(&bundles).unwrap();
+        let appended = merge_append(&bundles).unwrap();
+        let deferred = rezip_by_source(&appended).unwrap();
+        assert_eq!(index.heap_bytes(), before);
+        assert_eq!(direct.len(), 3 * a.len());
+        assert_eq!(direct.max_cols, 9);
+        assert_eq!(direct.line(direct.len() - 3), "last");
+        for row in 0..direct.len() {
+            assert_eq!(direct.line(row), bundles[row % 3].stage.line(row / 3));
+            assert_eq!(direct.src(row) as usize, row % 3);
+            assert_eq!(deferred.line(row), direct.line(row));
+            assert_eq!(deferred.src(row), direct.src(row));
+        }
+    }
+
+    #[test]
+    fn zip_keeps_nested_source_ids_and_leaves_padding_of_a_bundle_untinted() {
+        let (a, b, c) = (stage_of(&["a"]), stage_of(&["b"]), stage_of(&["c1", "c2", "c3"]));
+        let pair = merge_append(&[Bundle::of(&a), Bundle::of(&b)]).unwrap();
+        let zipped = merge_zip(&[Bundle::of(&c), Bundle::of(&pair)]).unwrap();
+        assert_eq!(lines_of(&zipped), ["c1", "a", "c2", "b", "c3", ""]);
+        assert_eq!(srcs_of(&zipped), [0, 1, 0, 2, 0, NO_SRC]);
+        let appended = merge_append(&[Bundle::of(&a), Bundle::of(&zipped)]).unwrap();
+        assert_eq!(srcs_of(&appended), [0, 1, 2, 1, 3, 1, NO_SRC]);
+        assert_eq!(lines_of(&rezip_by_source(&appended).unwrap()), ["a", "c1", "a", "b", "", "c2", "", "", "", "c3", "", ""]);
+    }
+
+    #[test]
+    fn deferred_zip_rejects_too_many_rows_before_allocating_the_output() {
+        // A small input whose padded output would need more than four billion rows.
+        let mut stage = stage_from_text("\n".repeat(1 << 18), "a", "a");
+        stage.sources = Arc::new(vec![stage.sources[0].clone(); 1 << 14]);
+        assert!(matches!(rezip_by_source(&stage), Err(OpError::Msg(message)) if message == "The sources have too many lines."));
+    }
+
+    #[test]
     fn concatenated_files_can_be_zipped_afterwards_and_merged_into_one() {
         let (a, b) = (stage_of(&["a1", "a2"]), stage_of(&["b1", "b2"]));
         let appended = merge_append(&[Bundle::of(&a), Bundle::of(&b)]).unwrap();
@@ -820,6 +865,19 @@ mod tests {
         let flat = flatten_sources(&zipped, "both");
         assert_eq!(srcs_of(&flat), [0, 0, 0, 0]);
         assert_eq!(flat.sources.len(), 1);
+        assert_eq!(flat.sources[0].label, "both");
+        assert_eq!(srcs_of(&zipped), [0, 1, 0, 1]);
+        assert_ne!(flat.id, zipped.id);
+        let (crate::stage::Rows::Spans(before), crate::stage::Rows::Spans(after)) = (&zipped.rows, &flat.rows) else { panic!() };
+        assert!(Arc::ptr_eq(before, after));
+    }
+
+    #[test]
+    fn a_canceled_load_does_not_open_the_next_file() {
+        let cancel = Cancel::new();
+        cancel.cancel();
+        let result = read_source(Path::new("does-not-exist.log"), &LoadProgress::default(), &cancel);
+        assert!(matches!(result, Err(OpError::Canceled)));
     }
 
     /// Windows refuses such a path to programs that do not ask for long paths
