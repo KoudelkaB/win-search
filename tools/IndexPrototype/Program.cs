@@ -6,16 +6,24 @@ using search.Models;
 
 CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("cs-CZ");
 bool pages = args.FirstOrDefault() == "--pages";
-if (pages) args = args[1..];
+bool scattered = args.FirstOrDefault() == "--mft-scattered";
+bool mft = scattered || args.FirstOrDefault() == "--mft";
+if (pages || mft) args = args[1..];
 if (args.Length > 2 || args.Any(s => !int.TryParse(s, out int n) || n < 1))
 {
-    Console.Error.WriteLine("Usage: IndexPrototype [--pages] [folders] [rounds]");
+    Console.Error.WriteLine("Usage: IndexPrototype [--pages|--mft|--mft-scattered] [folders] [rounds]");
     return 2;
 }
 
 int folders = args.Length > 0 ? int.Parse(args[0]) : 200_000;
 int rounds = args.Length > 1 ? int.Parse(args[1]) : 7;
 Console.WriteLine($".NET {Environment.Version}, {Environment.ProcessorCount} CPUs, {CultureInfo.CurrentCulture}");
+if (mft)
+{
+    MftBenchmark.Run(Math.Min(folders, 5000), 1, false, scattered);
+    MftBenchmark.Run(folders, rounds, true, scattered);
+    return 0;
+}
 Console.WriteLine("Synthetic parent-first UTF-8 snapshot, 24 files per folder. Times in ms, memory in MiB.");
 Action<Corpus, int, bool> benchmark = pages ? RunPages : Run;
 benchmark(new Corpus(Math.Min(folders, 6000)), 1, true);

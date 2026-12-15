@@ -15,7 +15,9 @@ namespace search.Tests
     /// </summary>
     sealed class FakeMft
     {
-        public const string Root = @"Q:\";
+        // Synthetic MFTs use the host separator so their parser and index tests
+        // exercise real path matching on both Windows and Linux.
+        public static readonly string Root = "Q:" + Path.DirectorySeparatorChar;
         public const uint RootEntry = 5;
 
         readonly List<byte[]> records = new();

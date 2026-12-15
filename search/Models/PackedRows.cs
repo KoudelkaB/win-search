@@ -3,11 +3,12 @@ using System.Buffers;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 
 namespace search.Models
 {
-    // Linux walk files share text and mutable metadata in small, independent pages.
+    // Walk and MFT files share names and mutable metadata in small, independent pages.
     // Directories keep their normal identity and aggregates. Neither a published
     // file nor a parent points back to the full drive or another page.
     internal sealed class PackedRows : IReadOnlyList<INode>
@@ -19,26 +20,69 @@ namespace search.Models
             public ulong Size;
             public DateTime Modified;
             public FileAttributes Attributes;
+            // Text offset on walks. For MFT files the same word stores the
+            // sequence number and original slot + 1 within this record page.
             public int Start, Hash;
             // Non-negative = local parent ID. Negative = complemented ID of
-            // an ordinary node (root, directory or directory symlink).
+            // an ordinary node (root, directory or hard-link alias).
             public int Parent;
+
+            // Until the directory tree is linked the page slot and path hash
+            // are free. Use them for the full NTFS parent reference, including
+            // its sequence number. Compaction replaces both fields.
+            internal ulong PendingParent
+            {
+                readonly get => ((ulong)(uint)Hash << 32) | (uint)Parent;
+                set { Parent = (int)value; Hash = (int)(value >> 32); }
+            }
         }
 
         internal sealed class Page
         {
             internal Entry[] Entries = new Entry[Capacity];
             readonly List<FileNode> folders = new();
+            // NTFS already interns names across the drive. Keep those references
+            // and the original record range even after removing empty slots.
+            internal string[] MftNames;
+            readonly int firstRecord;
             char[] text = Array.Empty<char>();
             int used;
             internal int First, Count;
             const int GroupSize = 32;
             WeakReference<PackedFile[]>[] views;
 
-            internal void AddDirectory(FileNode node)
+            internal Page() { }
+            internal Page(int firstRecord)
             {
+                this.firstRecord = firstRecord;
+                MftNames = new string[Capacity];
+            }
+
+            internal ulong Frn(int i)
+            {
+                if (MftNames == null) return 0;
+                uint id = (uint)Entries[i].Start;
+                return ((ulong)(id >> 16) << 48) | ((uint)firstRecord + (ushort)id - 1);
+            }
+
+            internal void AddNode(FileNode node)
+            {
+                if (MftNames != null) MftNames[Count] = null;
                 Entries[Count++] = new Entry { Start = used, Parent = ~folders.Count };
                 folders.Add(node);
+            }
+
+            // Source slots are consumed in record order. The dense destination
+            // never overtakes an unread slot, even in a very sparse MFT.
+            internal void CompactFile(int slot, FileNode parent)
+            {
+                var name = MftNames[slot];
+                var entry = Entries[slot];
+                if (folders.Count == 0 || !ReferenceEquals(folders[^1], parent)) folders.Add(parent);
+                entry.Parent = folders.Count - 1;
+                entry.Hash = NodePath.ComputeChildPathHash(parent, name);
+                MftNames[Count] = name;
+                Entries[Count++] = entry;
             }
 
             internal void AddFile(ReadOnlySpan<byte> utf8, NodeMetadataSnapshot metadata)
@@ -79,6 +123,7 @@ namespace search.Models
 
             internal ReadOnlySpan<char> Name(int i)
             {
+                if (MftNames != null) return MftNames[i];
                 int end = i + 1 == Count ? used : Entries[i + 1].Start;
                 return text.AsSpan(Entries[i].Start, end - Entries[i].Start);
             }
@@ -109,6 +154,16 @@ namespace search.Models
 
             internal void Seal()
             {
+                if (MftNames != null)
+                {
+                    if (Count < Capacity * 7 / 8)
+                    {
+                        Array.Resize(ref Entries, Count);
+                        Array.Resize(ref MftNames, Count);
+                    }
+                    else Array.Clear(MftNames, Count, Capacity - Count);
+                    return;
+                }
                 if (Count < Capacity) Array.Resize(ref Entries, Count);
                 if (text.Length == 0) return;
                 var buffer = text;
@@ -143,8 +198,8 @@ namespace search.Models
                 }
             }
 
-            // For short-lived predicates and comparisons only. The caller owns
-            // the scratch object and may never publish it or use it as a key.
+            // The caller owns the scratch object. A reusable cursor must never
+            // escape the predicate/comparison or be used as an identity key.
             internal INode Read(int i, PackedFile scratch)
             {
                 int parent = Entries[i].Parent;
@@ -170,7 +225,8 @@ namespace search.Models
                 return Pages[^1];
             }
 
-            public void AddDirectory(FileNode node) => Next().AddDirectory(node);
+            public void AddDirectory(FileNode node) => Next().AddNode(node);
+            public void AddAlias(FileNode node) => Next().AddNode(node);
             public void AddLinkedFile(FileNode node) => Next().AddLinkedFile(node);
             public void AddFile(ReadOnlySpan<byte> utf8, NodeMetadataSnapshot metadata)
                 => Next().AddFile(utf8, metadata);
@@ -197,18 +253,19 @@ namespace search.Models
         readonly int[] firstPage;
         public int Count { get; }
 
-        internal PackedRows(IEnumerable<Builder> chunks)
+        internal PackedRows(IEnumerable<Builder> chunks) : this(chunks.SelectMany(chunk => chunk.Pages)) { }
+
+        internal PackedRows(IEnumerable<Page> source)
         {
             var pages = new List<Page>();
             var offsets = new List<int>();
-            foreach (var chunk in chunks)
-                foreach (var page in chunk.Pages)
-                {
-                    page.First = Count;
-                    Count = checked(Count + page.Count);
-                    if ((long)offsets.Count * Capacity < Count) offsets.Add(pages.Count);
-                    pages.Add(page);
-                }
+            foreach (var page in source)
+            {
+                page.First = Count;
+                Count = checked(Count + page.Count);
+                if ((long)offsets.Count * Capacity < Count) offsets.Add(pages.Count);
+                pages.Add(page);
+            }
             Pages = pages.ToArray();
             firstPage = offsets.ToArray();
         }
@@ -271,7 +328,8 @@ namespace search.Models
         ref PackedRows.Entry Data => ref page.Entries[index];
         FileNode Parent => page.Folder(Data.Parent);
         public override INode PathParent => Parent;
-        public override string Name => NameSpan.ToString();
+        public override ulong Frn => page.Frn(index);
+        public override string Name => page.MftNames?[index] ?? NameSpan.ToString();
         internal override ReadOnlySpan<char> NameSpan => page.Name(index);
         public override string ParentName => Parent.Name;
         internal override ReadOnlySpan<char> ParentNameSpan => Parent.NameSpan;

@@ -10,8 +10,6 @@ namespace search.Tests
 {
     public class MftDriveReaderTests
     {
-        const string WindowsOnly = "the MFT is read on Windows only (the samples are Q:\\ paths)";
-
         static readonly DateTime Created = new(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc);
         static readonly DateTime Modified = new(2021, 6, 7, 8, 9, 10, DateTimeKind.Utc);
         static readonly DateTime Accessed = new(2022, 11, 12, 13, 14, 15, DateTimeKind.Utc);
@@ -42,7 +40,9 @@ namespace search.Tests
                 instances[i] = RuntimeHelpers.GetUninitializedObject(directoryType);
             var directoryBytes = (GC.GetAllocatedBytesForCurrentThread() - before) / count;
 
-            Assert.Equal(64, fileBytes);
+            Assert.IsType<PackedFile>(nodes.Single(n => !n.IsDirectory));
+            Assert.Equal(32, Unsafe.SizeOf<PackedRows.Entry>());
+            Assert.Equal(40, fileBytes); // A view, allocated only when requested.
             Assert.Equal(72, directoryBytes);
             GC.KeepAlive(instances);
         }
@@ -57,7 +57,6 @@ namespace search.Tests
         [InlineData(1000, 3000)]  // no power of two, not even sector-aligned
         public void ParsesTheHierarchyForAnyRecordSizeAndChunking(int bytesPerRecord, int chunkBytes)
         {
-            Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
             var mft = WithRoot(bytesPerRecord)
                 .AddRecord(directory: true, attributes: new[] { FakeMft.FileName(FakeMft.RootEntry, "Docs") }) // 6
                 .AddRecord(attributes: new[]                                                                   // 7
@@ -73,7 +72,7 @@ namespace search.Tests
 
             var file = nodes.Single(n => n.Name == "a.txt");
             Assert.False(file.IsDirectory);
-            Assert.Equal(@"Q:\Docs\a.txt", file.FullName);
+            Assert.Equal(Path.Combine(FakeMft.Root, "Docs", "a.txt"), file.FullName);
             Assert.Equal(123UL, file.Size);
             Assert.Equal(1U, file.Count);
             // Local times - the grid mixes MFT rows with watcher/walk FileNodes, whose
@@ -82,7 +81,7 @@ namespace search.Tests
 
             var docs = nodes.Single(n => n.Name == "Docs");
             Assert.True(docs.IsDirectory);
-            Assert.Equal(@"Q:\Docs", docs.FullName);
+            Assert.Equal(Path.Combine(FakeMft.Root, "Docs"), docs.FullName);
             Assert.Equal(123UL, docs.Size); // file sizes roll up into folders
             Assert.Equal(1U, docs.Count); // descendant entries, excluding Docs itself
 
@@ -95,7 +94,6 @@ namespace search.Tests
         [Fact]
         public void WholeTreeDeletionSubtractsItsAggregateOnceFromSurvivingParents()
         {
-            Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
             var nodes = WithRoot(1024)
                 .AddRecord(directory: true, attributes: new[]
                 {
@@ -124,7 +122,6 @@ namespace search.Tests
         [Fact]
         public void DeepHierarchyAggregatesOnceAndKeepsCanonicalPathHashes()
         {
-            Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
             var nodes = WithRoot(1024)
                 .AddRecord(directory: true, attributes: new[] { FakeMft.FileName(5, "A") })
                 .AddRecord(directory: true, attributes: new[] { FakeMft.FileName(6, "B") })
@@ -143,14 +140,13 @@ namespace search.Tests
             Assert.Equal(1U, nodes.Single(n => n.Name == "C").Count);
             var map = new NonBlocking.ConcurrentDictionary<object, INode>(NodePath.KeyComparer);
             foreach (var node in nodes) map[node] = node;
-            Assert.True(map.TryGetValue(@"Q:\A\B\C\deep.bin", out var deep));
+            Assert.True(map.TryGetValue(Path.Combine(FakeMft.Root, "A", "B", "C", "deep.bin"), out var deep));
             Assert.Equal("deep.bin", deep.Name);
         }
 
         [Fact]
         public void IndexedMftFileCanBeRemovedByPathAndDecrementsTheRootAggregate()
         {
-            Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
             var nodes = WithRoot(1024)
                 .AddRecord(directory: true, attributes: new[]
                 {
@@ -167,7 +163,7 @@ namespace search.Tests
             index.ReplaceDrive(FakeMft.Root, map, nodes);
             var root = nodes.Single(n => n.Name == "Q:");
 
-            Assert.True(index.TryRemove(@"Q:\Docs\single.bin", out var removed));
+            Assert.True(index.TryRemove(Path.Combine(FakeMft.Root, "Docs", "single.bin"), out var removed));
             Assert.Equal(123UL, removed.Size);
             Assert.Equal(2, SearchModel.ApplySizeDeltaToParentChain(
                 removed, -(long)removed.Size, null));
@@ -177,7 +173,6 @@ namespace search.Tests
         [Fact]
         public void FileDeleteBeforeItsParentTreeDeleteIsNotSubtractedTwice()
         {
-            Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
             var nodes = WithRoot(1024)
                 .AddRecord(directory: true, attributes: new[]
                 {
@@ -310,7 +305,6 @@ namespace search.Tests
         [Fact]
         public void NameDeduplicationPreservesExactCasing()
         {
-            Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
             var nodes = WithRoot(1024)
                 .AddRecord(directory: true, attributes: new[] { FakeMft.FileName(FakeMft.RootEntry, "A") })
                 .AddRecord(directory: true, attributes: new[] { FakeMft.FileName(FakeMft.RootEntry, "B") })
@@ -321,14 +315,13 @@ namespace search.Tests
             var lower = nodes.Single(n => n.Name == "shared.bin");
 
             Assert.NotSame(upper.Name, lower.Name);
-            Assert.Equal(@"Q:\A\Shared.bin", upper.FullName);
-            Assert.Equal(@"Q:\B\shared.bin", lower.FullName);
+            Assert.Equal(Path.Combine(FakeMft.Root, "A", "Shared.bin"), upper.FullName);
+            Assert.Equal(Path.Combine(FakeMft.Root, "B", "shared.bin"), lower.FullName);
         }
 
         [Fact]
         public void RecoversTheWin32NameFromAnExtensionRecord()
         {
-            Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
             // A crowded base record kept only the DOS 8.3 name; the Win32 name overflowed
             // into an extension record. The file must show its full Windows name - and
             // count once in folder sizes (the DOS name shadows the extension's Win32 pair).
@@ -345,7 +338,7 @@ namespace search.Tests
                 .Parse(chunkBytes: 1024); // base and extension never share a chunk
 
             var file = nodes.Single(n => n.Name == "dotnet-sdk-10.0.100-preview.7.25380.108-win-x64.exe");
-            Assert.Equal(@"Q:\dotnet-sdk-10.0.100-preview.7.25380.108-win-x64.exe", file.FullName);
+            Assert.Equal(Path.Combine(FakeMft.Root, "dotnet-sdk-10.0.100-preview.7.25380.108-win-x64.exe"), file.FullName);
             Assert.DoesNotContain(nodes, n => n.Name == "DOTNET~4.EXE");
             Assert.Equal(100UL, nodes.Single(n => n.Name == "Q:").Size); // one link, counted once
         }
@@ -353,7 +346,6 @@ namespace search.Tests
         [Fact]
         public void ExtensionRecordNamesUseTheSameNamePool()
         {
-            Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
             var nodes = WithRoot(1024)
                 .AddRecord(directory: true, attributes: new[] { FakeMft.FileName(FakeMft.RootEntry, "A") }) // 6
                 .AddRecord(directory: true, attributes: new[] { FakeMft.FileName(FakeMft.RootEntry, "B") }) // 7
@@ -365,8 +357,8 @@ namespace search.Tests
 
             Assert.Equal(2, files.Length);
             Assert.Same(files[0].Name, files[1].Name);
-            Assert.Contains(files, n => n.FullName == @"Q:\A\shared.bin");
-            Assert.Contains(files, n => n.FullName == @"Q:\B\shared.bin");
+            Assert.Contains(files, n => n.FullName == Path.Combine(FakeMft.Root, "A", "shared.bin"));
+            Assert.Contains(files, n => n.FullName == Path.Combine(FakeMft.Root, "B", "shared.bin"));
         }
 
         [Fact]
@@ -409,21 +401,19 @@ namespace search.Tests
         [Fact]
         public void AFileWhoseNamesAllOverflowedIsStillIndexed()
         {
-            Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
             var nodes = WithRoot(1024)
                 .AddRecord(attributes: new[] { FakeMft.StandardInfo(Created, Modified, Accessed), FakeMft.ResidentData(123) }) // 6: no $FILE_NAME at all
                 .AddRecord(baseReference: 6, attributes: new[] { FakeMft.FileName(FakeMft.RootEntry, "overflowed.txt", ns: 1) }) // 7
                 .Parse(chunkBytes: 1024);
 
             var file = nodes.Single(n => n.Name == "overflowed.txt");
-            Assert.Equal(@"Q:\overflowed.txt", file.FullName);
+            Assert.Equal(Path.Combine(FakeMft.Root, "overflowed.txt"), file.FullName);
             Assert.Equal(123UL, file.Size);
         }
 
         [Fact]
         public void AnEquallyRankedExtensionNameDoesNotReplaceTheBaseName()
         {
-            Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
             // Both names are Win32 hard links - the base record's own name stays
             var nodes = WithRoot(1024)
                 .AddRecord(directory: true, attributes: new[] { FakeMft.FileName(FakeMft.RootEntry, "Other") })   // 6
@@ -432,7 +422,7 @@ namespace search.Tests
                 .Parse(chunkBytes: 1024);
 
             Assert.Contains(nodes, n => n.Name == "kept.bin");
-            Assert.Contains(nodes, n => n.FullName == @"Q:\Other\overflow-link.bin");
+            Assert.Contains(nodes, n => n.FullName == Path.Combine(FakeMft.Root, "Other", "overflow-link.bin"));
             Assert.Equal(100UL, nodes.Single(n => n.Name == "Q:").Size); // both links still counted
         }
 
@@ -451,7 +441,6 @@ namespace search.Tests
         [Fact]
         public void SkipsFreeCorruptAndExtensionRecords()
         {
-            Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
             var nodes = WithRoot(1024)
                 .AddRecord(inUse: false, attributes: new[] { FakeMft.FileName(FakeMft.RootEntry, "deleted.txt") }) // 6: free
                 .AddRaw(Enumerable.Repeat((byte)0xCC, 1024).ToArray())                                             // 7: garbage
@@ -465,7 +454,6 @@ namespace search.Tests
         [Fact]
         public void OrphanedFilesAreDropped()
         {
-            Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
             // Parent entry 99 does not exist (deleted mid-scan): the file's real path is
             // unknowable and must not surface at a made-up "Q:\" path
             var nodes = WithRoot(1024)
@@ -480,7 +468,6 @@ namespace search.Tests
         [Fact]
         public void AnOrphanedDirectoryTakesItsSubtreeWithIt()
         {
-            Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
             var nodes = WithRoot(1024)
                 .AddRecord(directory: true, attributes: new[] { FakeMft.FileName(99, "lost") })          // 6: orphan dir
                 .AddRecord(attributes: new[] { FakeMft.FileName(6, "child.txt"), FakeMft.ResidentData(50) }) // 7
@@ -492,7 +479,6 @@ namespace search.Tests
         [Fact]
         public void ParentCyclesAreDropped()
         {
-            Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
             var nodes = WithRoot(1024)
                 .AddRecord(directory: true, attributes: new[] { FakeMft.FileName(7, "a") })          // 6 -> 7
                 .AddRecord(directory: true, attributes: new[] { FakeMft.FileName(6, "b") })          // 7 -> 6
@@ -506,7 +492,6 @@ namespace search.Tests
         [Fact]
         public void AStaleParentSequenceOrphansTheFile()
         {
-            Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
             // Entry 6 currently holds "Docs" with sequence 5; the stale file still references
             // sequence 2 - its true parent was deleted and the entry reused mid-scan
             var nodes = WithRoot(1024)
@@ -516,7 +501,7 @@ namespace search.Tests
                 .Parse();
 
             Assert.DoesNotContain(nodes, n => n.Name == "stale.txt");
-            Assert.Equal(@"Q:\Docs\fresh.txt", nodes.Single(n => n.Name == "fresh.txt").FullName);
+            Assert.Equal(Path.Combine(FakeMft.Root, "Docs", "fresh.txt"), nodes.Single(n => n.Name == "fresh.txt").FullName);
         }
 
         [Fact]
@@ -566,7 +551,6 @@ namespace search.Tests
         [Fact]
         public void HardLinksCountOncePerLinkInFolderSizes()
         {
-            Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
             // A file hard-linked into Docs and Other is one directory entry in each -
             // both folders count it, and the root counts both entries (walk/Explorer semantics)
             var mft = WithRoot(1024)
@@ -581,7 +565,7 @@ namespace search.Tests
 
             var nodes = mft.Parse();
 
-            Assert.Equal(new[] { @"Q:\Docs\linked.bin", @"Q:\Other\linked2.bin" },
+            Assert.Equal(new[] { Path.Combine(FakeMft.Root, "Docs", "linked.bin"), Path.Combine(FakeMft.Root, "Other", "linked2.bin") },
                 nodes.Where(n => !n.IsDirectory).Select(n => n.FullName).OrderBy(p => p));
 
             Assert.Equal(100UL, nodes.Single(n => n.Name == "Docs").Size);
@@ -621,7 +605,6 @@ namespace search.Tests
         [Fact]
         public void HardLinkNamesOverflowedToExtensionRecordsCountInFolderSizes()
         {
-            Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
             // The file's second hard-link name lives in an extension record (its base
             // record ran out of space) - the extension's own base reference ties it back
             var mft = WithRoot(1024)
@@ -641,7 +624,6 @@ namespace search.Tests
         [Fact]
         public void ADosShadowNameDoesNotDoubleCountFolderSizes()
         {
-            Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
             var mft = WithRoot(1024)
                 .AddRecord(directory: true, attributes: new[] { FakeMft.FileName(FakeMft.RootEntry, "Docs") }) // 6
                 .AddRecord(attributes: new[]                                                                   // 7
@@ -664,7 +646,6 @@ namespace search.Tests
         [Fact]
         public void ParsesManyChunksInParallelWithCorrectFolderSizes()
         {
-            Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
             const int files = 500;
             var mft = WithRoot(1024);
             for (var i = 0; i < files; i++)
@@ -681,7 +662,6 @@ namespace search.Tests
         [Fact]
         public void ParallelDenseCompactionPreservesMftOrderAndPathHashes()
         {
-            Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
             const int records = 5_000;
             var expected = new string[records];
             var expectedCount = 0;
@@ -706,7 +686,7 @@ namespace search.Tests
             foreach (var at in new[] { 1, records / 2, records - 1 })
             {
                 if (at % 997 == 0) continue;
-                Assert.True(compact.TryGetValue($@"Q:\ordered-{at:D4}.bin", out var node));
+                Assert.True(compact.TryGetValue(Path.Combine(FakeMft.Root, $"ordered-{at:D4}.bin"), out var node));
                 Assert.Equal($"ordered-{at:D4}.bin", node.Name);
             }
         }

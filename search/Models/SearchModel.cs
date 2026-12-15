@@ -3938,7 +3938,7 @@ namespace search.Models
             // Linux uses PATH. Avoid a concurrent full scan of all drives for
             // every single drive publication, especially during F12.
             if (OperatingSystem.IsWindows())
-                exes = files.FilterSnapshot(n => !n.IsDirectory && NodePath.LeafEndsWith(n, ".exe"), null).ToArray();
+                exes = files.ExecutableSnapshot().ToArray();
             Apps.RefreshInstalledApplications();
             LoadStatusTooltip = OriginsInfo(origins).Trim();
             return true;

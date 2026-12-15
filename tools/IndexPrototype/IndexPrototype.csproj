@@ -6,6 +6,7 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../search.tests/FakeMft.cs" Link="FakeMft.cs" />
     <ProjectReference Include="../../search/search.csproj" />
     <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="7" />
   </ItemGroup>

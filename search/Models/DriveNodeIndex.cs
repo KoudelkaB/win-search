@@ -389,7 +389,7 @@ namespace search.Models
             CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(nodes);
-            IReadOnlyList<INode> indexed = denseNodes ?? nodes as IReadOnlyList<INode>;
+            IReadOnlyList<INode> indexed = denseNodes ?? (nodes as IFrnNodeSource)?.DenseNodes ?? nodes as IReadOnlyList<INode>;
             if (indexed == null)
             {
                 var materialized = nodes.TryGetNonEnumeratedCount(out var count)
@@ -714,6 +714,16 @@ namespace search.Models
         // callers can retain or compare the input by reference and need stable views.
         public List<INode> FilterSnapshot(Func<INode, bool> match, Func<bool> isCanceled,
             bool allowPackedCursor = false)
+            => FilterSnapshotCore(match, isCanceled, allowPackedCursor, false);
+
+        // FindExe only reads paths. Keeping canonical grid views for the life
+        // of this cache would also pin their neighboring views after a sort.
+        internal List<INode> ExecutableSnapshot()
+            => FilterSnapshotCore(static n => !n.IsDirectory && NodePath.LeafEndsWith(n, ".exe"),
+                null, allowPackedCursor: true, executablePaths: true);
+
+        List<INode> FilterSnapshotCore(Func<INode, bool> match, Func<bool> isCanceled,
+            bool allowPackedCursor, bool executablePaths)
         {
             ArgumentNullException.ThrowIfNull(match);
             isCanceled ??= static () => false;
@@ -780,6 +790,8 @@ namespace search.Models
                             }
                             var packed = allowPackedCursor ? dense as PackedRows : null;
                             var cursor = packed == null ? null : new PackedFile();
+                            PackedRows.Page page = null;
+                            int pageEnd = 0;
                             for (var i = start; i < range.Item2; i++)
                             {
                                 if (i == next)
@@ -787,8 +799,23 @@ namespace search.Models
                                     next = ++at < skip.Count ? skip[at] : int.MaxValue;
                                     continue;
                                 }
-                                var node = packed?.Read(i, cursor) ?? dense[i];
-                                if (match(node)) local.Add(packed == null ? node : packed[i]);
+                                if (packed != null && i >= pageEnd)
+                                {
+                                    page = packed.Locate(i, out _);
+                                    pageEnd = page.First + page.Count;
+                                }
+                                if (executablePaths && page?.MftNames is { } names)
+                                {
+                                    // MFT directory slots have no name in this table.
+                                    // Only matching files need a standalone view.
+                                    int slot = i - page.First;
+                                    if (names[slot] is { } name && name.EndsWith(".exe", PathText.Comparison)
+                                        && !page.Entries[slot].Attributes.HasFlag(System.IO.FileAttributes.Directory))
+                                        local.Add(new PackedFile(page, slot, null));
+                                    continue;
+                                }
+                                var node = page == null ? dense[i] : page.Read(i - page.First, cursor);
+                                if (match(node)) local.Add(page == null ? node : page.Get(i - page.First));
                             }
                             return local;
                         },

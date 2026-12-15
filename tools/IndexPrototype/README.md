@@ -1,12 +1,15 @@
 # Packed file index experiment
 
-This .NET 11 console project compares the original `FileNode` index with either the application's Linux storage (`--pages`) or the earlier immutable prototype (default). It runs in its own process, creates data in memory and leaves the application and its service settings alone.
+This .NET 11 console project benchmarks the application's NTFS reader (`--mft` and `--mft-scattered`). It can also compare the original `FileNode` index with the Linux storage (`--pages`) or the earlier immutable prototype (default). It runs in its own process, creates data in memory and leaves the application and its service settings alone.
 
 ## Reproduce
 
-Run from the repository root in Release mode. The two arguments set the number of directories and the number of timed query repetitions. Defaults are 200,000 and 7. Start with a small run if memory is tight. The harness keeps the input, both implementations and a temporary replacement in memory.
+Run from the repository root in Release mode. The two arguments set the number of directories and the number of timed query repetitions. Defaults are 200,000 and 7. Start with a small run if memory is tight. All modes build a temporary second index.
 
 ```sh
+dotnet run -c Release --project tools/IndexPrototype -- --mft 4000 3
+dotnet run -c Release --project tools/IndexPrototype -- --mft 200000 9
+dotnet run -c Release --project tools/IndexPrototype -- --mft-scattered 200000 9
 dotnet run -c Release --project tools/IndexPrototype -- --pages 4000 3
 dotnet run -c Release --project tools/IndexPrototype -- --pages 200000 7
 DOTNET_PROCESSOR_COUNT=8 dotnet run -c Release --project tools/IndexPrototype -- --pages 200000 7
@@ -16,6 +19,33 @@ DOTNET_PROCESSOR_COUNT=8 dotnet run -c Release --project tools/IndexPrototype --
 ```
 
 The last command changes the CPU count reported to .NET. It does not impose a CPU quota. Use the same computer, build, dataset size and background load when comparing runs.
+
+## NTFS records
+
+The MFT modes exercise the current build on any host. They generate 1 KiB FILE records as the reader requests them, using the test project's update sequence arrays and attribute builders. The input has 24 files per folder, including 16 repeated names and one executable. The two layouts put siblings next to each other (`--mft`) or distribute them across the table (`--mft-scattered`). The latter includes parents encountered after their children. No drive access or elevation is required.
+
+Build time includes input generation, parsing, linking, aggregation, compaction and path indexing. The two build lines represent consecutive loads. The managed heap figures are deltas after full collection, first with one index and then with both. Peak RSS covers the process through the second build. The query lines report median times, managed heap with the executable list and current result alive, and an order-dependent FRN checksum. The executable list is sorted for verification outside its timed scan. Validation checks totals, filtering, order, and agreement between lookups by path and by full file reference.
+
+On Windows, run these same commands to exercise Windows path semantics. For end-to-end testing also use a real NTFS scan, repeat F12 with a selection, and check renames, deletes and hard-link changes during the scan. The benchmark excludes volume I/O, service transport, live journal delivery and Avalonia rendering.
+
+### MFT sample
+
+Linux x64, .NET 11.0.0, cs-CZ, `DOTNET_PROCESSOR_COUNT=8`, 200,000 folders (5,000,001 entries), 9 timed repetitions. The baseline used the application assembly from `ed15231` with its original executable filter. Each implementation ran in a separate process. Both returned matching checksums for every operation in each layout. Build times are single measurements and include the synthetic stream. Timing varies with host load and file placement.
+
+| Metric | Adjacent, original | Adjacent, pages | Scattered, original | Scattered, pages |
+|---|---:|---:|---:|---:|
+| One index, MiB | 512.3 | 377.2 | 512.3 | 400.9 |
+| Two live indexes, MiB | 1024.6 | 742.8 | 1036.6 | 802.3 |
+| Process peak through second build, MiB | 1219.4 | 935.1 | 1261.5 | 998.3 |
+| Live managed heap with programs and newest rows, MiB | 514.6 | 442.5 | 514.6 | 478.3 |
+| First build, ms | 2034 | 1655 | 2570 | 1957 |
+| Second build, ms | 1659 | 1290 | 2509 | 1608 |
+| Executable scan, ms | 14.0 | 11.8 | 14.3 | 13.8 |
+| Newest first, ms | 29.9 | 19.4 | 32.0 | 19.2 |
+| Folder, ms | 127.9 | 58.9 | 163.2 | 154.9 |
+| Name filter and newest first, ms | 32.2 | 22.0 | 33.0 | 21.3 |
+
+The program list holds 200,000 executable paths in this corpus. The grid query holds 104,096 rows including the reserve. Managed heap deltas include live query buffers and can vary as the runtime trims its pools.
 
 ## Linux pages
 

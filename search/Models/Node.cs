@@ -480,7 +480,7 @@ namespace search.Models
         // Walks link each entry once before publication. Only the walk root and
         // standalone nodes (watcher, archive, shell) store a complete path.
         protected string path;
-        FileNode parent;
+        protected FileNode parent;
         // Only linked nodes have a cached hash. A standalone stat can use the
         // same slot for failure without reserving any hash value in the index.
         const int Missing = -1;
@@ -489,6 +489,12 @@ namespace search.Models
         internal void LinkTo(FileNode directory)
         {
             path = Path.GetFileName(path);
+            LinkLeafTo(directory);
+        }
+
+        // MFT names have already been decoded as individual path components.
+        internal void LinkLeafTo(FileNode directory)
+        {
             parent = directory;
             pathHashOrMissing = NodePath.ComputeChildPathHash(directory, path);
             if (this is DirectoryFileNode folder)

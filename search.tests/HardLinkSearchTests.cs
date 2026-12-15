@@ -53,14 +53,13 @@ namespace search.Tests
         [Fact]
         public void SurvivingLinkRescuesAFileWithAStaleCanonicalParent()
         {
-            Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
             var nodes = new FakeMft(1024).AddEmpty(5).AddRoot()
                 .AddRecord(directory: true, sequence: 3, attributes: new[] { FakeMft.FileName(5, "Live") })
                 .AddRecord(attributes: new[] {
                     FakeMft.FileName(6 | (2UL << 48), "stale.bin"),
                     FakeMft.FileName(6 | (3UL << 48), "live.bin"), FakeMft.ResidentData(30) })
                 .Parse();
-            Assert.Equal(@"Q:\Live\live.bin", Assert.Single(nodes, n => !n.IsDirectory).FullName);
+            Assert.Equal(Path.Join(FakeMft.Root, "Live", "live.bin"), Assert.Single(nodes, n => !n.IsDirectory).FullName);
             Assert.Equal(30UL, nodes.Single(n => n.Name == "Q:").Size);
         }
 
