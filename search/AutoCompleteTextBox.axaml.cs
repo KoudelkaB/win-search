@@ -19,23 +19,25 @@ namespace search
         // the typing path.
         const int MaxSuggestions = 50;
 
-        /// <summary>
-        /// The next text change comes from the user's keyboard. Avalonia raises TextChanged
-        /// asynchronously, so a programmatic change cannot be told apart by a flag set around
-        /// the assignment; instead typing, deleting and pasting mark the change as the user's.
-        /// </summary>
-        bool userEdited;
+        // TextChanged is posted by Avalonia. Keep the source of the latest edit until
+        // it arrives. Paste and cut can offer suggestions but aren't a burst of typing.
+        enum Edit { Programmatic, Typing, Clipboard }
+        Edit edit;
+        internal bool IsTyping => edit == Edit.Typing;
 
         public AutoCompleteTextBox()
         {
             InitializeComponent();
-            TextBox.AddHandler(TextInputEvent, (_, e) => userEdited = !string.IsNullOrEmpty(e.Text), RoutingStrategies.Tunnel);
+            TextBox.AddHandler(TextInputEvent, (_, e) =>
+            {
+                if (!string.IsNullOrEmpty(e.Text)) edit = Edit.Typing;
+            }, RoutingStrategies.Tunnel);
             TextBox.AddHandler(KeyDownEvent, (_, e) =>
             {
-                if (e.Key is Key.Back or Key.Delete
-                    || e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key is Key.V or Key.X)
-                    userEdited = true;
+                if (e.Key is Key.Back or Key.Delete) edit = Edit.Typing;
             }, RoutingStrategies.Tunnel, handledEventsToo: true);
+            TextBox.PastingFromClipboard += (_, _) => edit = Edit.Clipboard;
+            TextBox.CuttingToClipboard += (_, _) => edit = Edit.Clipboard;
             TextBox.AddHandler(KeyDownEvent, AutoTextBox_KeyDown, RoutingStrategies.Tunnel);
             TextBox.TextChanged += AutoTextBox_TextChanged;
             TextBox.GotFocus += AutoTextBox_GotFocus;
@@ -85,13 +87,17 @@ namespace search
             get => TextBox.Text ?? "";
             set
             {
-                userEdited = false;
-                TextBox.Text = value ?? "";
+                edit = Edit.Programmatic;
+                value ??= "";
+                if (Text == value) TextConfirmed?.Invoke();
+                TextBox.Text = value;
             }
         }
 
         public event EventHandler<TextChangedEventArgs> TextChanged;
         public event Action<string> TextSelected;
+        // A pin or suggestion can confirm the pending text without raising TextChanged.
+        internal event Action TextConfirmed;
 
         /// <summary>
         /// Is the suggestion popup open?
@@ -124,8 +130,8 @@ namespace search
         void AutoTextBox_TextChanged(object sender, TextChangedEventArgs e)
         {
             TextChanged?.Invoke(this, e);
-            var typed = userEdited;
-            userEdited = false;
+            var userEdited = edit != Edit.Programmatic;
+            edit = Edit.Programmatic;
             if (SuggestionList == null) return;
             try
             {
@@ -133,7 +139,7 @@ namespace search
                 var text = TextBox.Text ?? "";
                 // Show the dropdown only while the user is typing in the box (not on programmatic changes)
                 if (string.IsNullOrWhiteSpace(text)) CloseList();
-                else if (typed && Count > 0 && TextBox.IsKeyboardFocusWithin)
+                else if (userEdited && Count > 0 && TextBox.IsKeyboardFocusWithin)
                 {
                     // Unless SelectFirstSuggestion, only offer - Enter keeps the typed text until
                     // a suggestion is chosen with the arrows (Down selects the first one)

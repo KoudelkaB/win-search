@@ -19,17 +19,46 @@ using IOPath = System.IO.Path;
 
 namespace search
 {
+    /// <summary>Only consecutive keystrokes share a typing delay. A completed input ends the burst.</summary>
+    internal sealed class FilterTyping(Func<int, Task> wait)
+    {
+        const int PauseMs = 150;
+        long? lastKey;
+        TaskCompletionSource pending;
+
+        public void Confirm()
+        {
+            lastKey = null;
+            pending?.TrySetResult();
+            pending = null;
+        }
+
+        public Task Delay(bool typing, long now)
+        {
+            var rapid = typing && lastKey is long previous && now - previous < PauseMs;
+            // Only explicit confirmation should wake the old query. A different
+            // filter will supersede it as soon as the model registers the update.
+            lastKey = typing ? now : null;
+            pending = null;
+            if (!rapid) return null;
+            pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            return Task.WhenAny(wait(PauseMs), pending.Task);
+        }
+    }
+
     /// <summary>Filter/search boxes and every file operation of the result list</summary>
     public partial class MainWindow
     {
         #region Filter and search boxes
 
-        async Task ApplyFilterText()
+        readonly FilterTyping filterTyping = new(Task.Delay);
+
+        async Task ApplyFilterText(bool typing = false)
         {
             var filter = filterTextBox.Text;
             if (FilterText == filter) return;
             FilterText = filter;
-            await Model.Update(filter);
+            await Model.Update(filter, typingDelay: filterTyping.Delay(typing, Environment.TickCount64));
             //Published - unless typing went on and a newer filter owns the results
             if (filterTextBox.Text == filter)
                 await Dispatcher.UIThread.InvokeAsync(ResultsFiltered, DispatcherPriority.Loaded);
@@ -44,6 +73,7 @@ namespace search
             // AcceptSuggestion changes the text synchronously, but Avalonia posts
             // TextChanged later. Register the update before Find waits for the filter.
             var filterUpdate = ApplyFilterText();
+            filterTyping.Confirm();
             await Model.Find(findTextBox.Text, caseInsensitive.IsChecked == true, GetCurrentEncoding());
             await filterUpdate;
         }

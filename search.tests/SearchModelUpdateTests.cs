@@ -21,9 +21,12 @@ namespace search.Tests
             try
             {
                 await model.Update("");
-                var typed = model.Update(files.Filter);
+                var pause = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var typed = model.Update(files.Filter, typingDelay: pause.Task);
                 var sorted = model.Update(newSort: "+Name");
-                await Task.WhenAll(typed, sorted);
+                await sorted;
+                pause.SetResult();
+                await typed;
 
                 await files.AssertFiltered(model);
             }
@@ -38,9 +41,12 @@ namespace search.Tests
             try
             {
                 await model.Update("", "+Name");
-                var first = model.Update(files.Filter, "-Name");
+                var pause = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var first = model.Update(files.Filter, "-Name", typingDelay: pause.Task);
                 var second = model.Update(files.BothFiles);
-                await Task.WhenAll(first, second);
+                await second;
+                pause.SetResult();
+                await first;
 
                 var names = model.Items.Select(n => n.Name).ToArray();
                 Assert.Equal(new[] { $"unrelated{files.BothFiles}.txt", $"needle{files.BothFiles}.txt" }, names);
@@ -56,8 +62,10 @@ namespace search.Tests
             await model.Update("");
 
             //Typed: the filter waits out its debounce while a published scan refreshes at once
-            var typed = model.Update(files.Filter);
+            var pause = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var typed = model.Update(files.Filter, typingDelay: pause.Task);
             var refresh = model.RefreshFromFilesNow();
+            pause.SetResult();
             await Task.WhenAll(typed, refresh);
 
             await files.AssertFiltered(model);

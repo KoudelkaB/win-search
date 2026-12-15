@@ -561,9 +561,9 @@ namespace search.Models
             }
         }
 
-        public Task Update(string newFilter = null, string newSort = null)
+        public Task Update(string newFilter = null, string newSort = null, Task typingDelay = null)
         {
-            var update = UpdateCore(newFilter, newSort, healthRecovery: false, skipDataDebounce: false);
+            var update = UpdateCore(newFilter, newSort, healthRecovery: false, skipDataDebounce: false, typingDelay);
             return (newFilter ?? newSort) == null ? update : userUpdates.Track(update);
         }
 
@@ -575,7 +575,8 @@ namespace search.Models
         /// <summary>The filter/sort changes asked for so far are on the grid</summary>
         internal Task UserUpdatesSettled() => userUpdates.Settled();
 
-        async Task UpdateCore(string newFilter, string newSort, bool healthRecovery, bool skipDataDebounce)
+        async Task UpdateCore(string newFilter, string newSort, bool healthRecovery, bool skipDataDebounce,
+            Task typingDelay = null)
         {
             var dataRefreshRequest = (newFilter ?? newSort) == null;
             if (dataRefreshRequest && !healthRecovery) health?.GridUpdatePending();
@@ -671,19 +672,17 @@ namespace search.Models
                         plannedDelayMs = delayWatch.ElapsedMilliseconds;
                     }
                 }
-                else
+                else if (typingDelay != null && filter != newFilter)
                 {
-                    //Debounce typing - the new update starts after a short pause
-                    if (newFilter != null && filter != newFilter)
+                    // Register even a delayed keystroke immediately so sorting, Find and
+                    // filesystem refreshes all see the latest requested filter.
+                    var delayWatch = Stopwatch.StartNew();
+                    await typingDelay;
+                    plannedDelayMs = delayWatch.ElapsedMilliseconds;
+                    if (!ReferenceEquals(update, lastUpdate))
                     {
-                        var delayWatch = Stopwatch.StartNew();
-                        await Task.Delay(150);
-                        plannedDelayMs = delayWatch.ElapsedMilliseconds;
-                        if (!ReferenceEquals(update, lastUpdate))
-                        {
-                            EndPendingUserUpdate(pendingUser);
-                            return;
-                        }
+                        EndPendingUserUpdate(pendingUser);
+                        return;
                     }
                 }
 

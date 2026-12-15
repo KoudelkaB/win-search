@@ -12,6 +12,55 @@ namespace search.Tests
     /// <summary>The filter box and the pinned filters under it</summary>
     public class FilterAndPinsUiTests
     {
+        [Fact]
+        public async Task OnlyRapidTypingWaitsAndConfirmationEndsTheBurst()
+        {
+            var timer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var input = new FilterTyping(ms =>
+            {
+                Assert.Equal(150, ms);
+                return timer.Task;
+            });
+            Assert.Null(input.Delay(typing: true, 0));
+            Assert.Null(input.Delay(typing: true, 200));
+            var waiting = input.Delay(typing: true, 230);
+            Assert.NotNull(waiting);
+            Assert.False(waiting.IsCompleted);
+            input.Confirm();
+            await waiting.WaitAsync(System.TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            Assert.False(timer.Task.IsCompleted);
+            Assert.Null(input.Delay(typing: true, 240));
+            Assert.Null(input.Delay(typing: false, 250));
+            Assert.Null(input.Delay(typing: true, 260));
+        }
+
+        [AvaloniaFact]
+        public async Task PasteAndAutocompleteAreNotKeystrokes()
+        {
+            using var scene = await UiScene.Open();
+            var filter = Filter(scene);
+            filter.SuggestionList = () => new[] { "logs" };
+            bool? typing = null;
+            filter.TextChanged += (_, _) => typing = filter.IsTyping;
+            scene.Click(filter);
+            scene.Type("lo");
+            Assert.True(typing);
+            scene.Keys(Key.Back);
+            Assert.Equal("l", filter.Text);
+            Assert.True(typing);
+
+            await FileClipboard.SetText(scene.Window, "o");
+            scene.Ctrl(Key.V);
+            await scene.Until(() => scene.Window.FilterText == "lo");
+            Assert.False(typing);
+            Assert.True(filter.IsListOpen);
+
+            typing = null;
+            scene.Keys(Key.Enter);
+            Assert.Equal("logs", scene.Window.FilterText);
+            Assert.False(typing);
+        }
+
         [AvaloniaFact]
         public async Task TypedTextIsTheFilterAtOnce()
         {
@@ -105,10 +154,18 @@ namespace search.Tests
             scene.Click(Filter(scene));
             scene.Retype("something else");
 
+            bool? typing = null;
+            Filter(scene).TextChanged += (_, _) => typing = Filter(scene).IsTyping;
             scene.Click(PinButton(scene, pinned));
 
             Assert.Equal("logs", Filter(scene).Text);
+            Assert.False(typing);
             Assert.True(Filter(scene).IsKeyboardFocusWithin);
+
+            var confirmed = false;
+            Filter(scene).TextConfirmed += () => confirmed = true;
+            scene.Click(PinButton(scene, pinned));
+            Assert.True(confirmed);
         }
 
         [AvaloniaFact]

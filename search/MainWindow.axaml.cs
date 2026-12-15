@@ -225,7 +225,8 @@ namespace search
             filterTextBox.SuggestionList = () => CurrentModifiers == KeyModifiers.Control ? filters.LastUsed : filters.MostUsed;
             filterTextBox.TextSelected += t => filters.Add2History(filterTextBox.Text);
             filterTextBox.DeleteItem = item => filters.Delete(item);
-            filterTextBox.TextChanged += async (_, _) => await ApplyFilterText();
+            filterTextBox.TextChanged += async (_, _) => await ApplyFilterText(filterTextBox.IsTyping);
+            filterTextBox.TextConfirmed += filterTyping.Confirm;
             filterTextBox.AddHandler(KeyDownEvent, filterTextBox_PreviewKeyDown, RoutingStrategies.Tunnel);
 
             // Configure findTextBox with search terms autocomplete
