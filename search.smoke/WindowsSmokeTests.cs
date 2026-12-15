@@ -243,21 +243,27 @@ namespace search.Smoke
             await app.SelectRow(names[0]);
             await app.SelectAlso(names[1], 2);
 
+            var before = System.Diagnostics.Process.GetProcessesByName("HexEditor").Select(p => p.Id).ToHashSet();
             app.Press(VirtualKeyShort.KEY_H);
 
-            var editor = await app.Opened("WebAppWindow", TimeSpan.FromSeconds(30));
-            //The first file is named with the size it read ("File: x (300 bytes / 0x12C)"), the
-            //second appears as what it is compared with ("vs Hit: y") - both arrived, not only
-            //their names. The grid's order decides which is first.
-            bool Shown(string[] shown, string first, string second) =>
-                shown.Any(s => s.StartsWith($"File: {Path.GetFileName(first)} ({new FileInfo(first).Length} bytes", StringComparison.Ordinal))
-                && shown.Any(s => s.Contains($"vs Hit: {Path.GetFileName(second)}", StringComparison.Ordinal));
-            await WindowsApp.WaitUntil(() =>
+            using var editor = await WindowsApp.WaitFor(() => System.Diagnostics.Process.GetProcessesByName("HexEditor")
+                .FirstOrDefault(p => !before.Contains(p.Id) && names.All(name => p.MainWindowTitle.Contains(name))),
+                TimeSpan.FromSeconds(30), "the separate hex editor window");
+            try
             {
-                var shown = editor.FindAllDescendants().Select(e => e.Properties.Name.ValueOrDefault ?? "").ToArray();
-                return Shown(shown, files[0], files[1]) || Shown(shown, files[1], files[0]);
-            }, TimeSpan.FromSeconds(30), "both files in the hex editor");
-            Assert.DoesNotContain(editor.FindAllDescendants(), e => e.Properties.Name.ValueOrDefault?.StartsWith("Could not read") == true);
+                var window = app.Automation.FromHandle(editor.MainWindowHandle);
+                await WindowsApp.WaitUntil(() =>
+                {
+                    var shown = window.FindAllDescendants().Select(e => e.Properties.Name.ValueOrDefault ?? "").ToArray();
+                    return files.All(file => shown.Any(s => s.Contains(Path.GetFileName(file))
+                        && s.Contains($"{new FileInfo(file).Length} bytes")));
+                }, TimeSpan.FromSeconds(30), "both files and sizes in the hex editor");
+            }
+            finally
+            {
+                editor.CloseMainWindow();
+                if (!editor.WaitForExit(10000)) editor.Kill();
+            }
         }
 
         /// <summary>

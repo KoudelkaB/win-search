@@ -48,6 +48,8 @@ contents:
     dst: /usr/lib/systemd/system/file-search-manager.service
   - src: installer/linux/io.github.koudelkab.FileSearchManager.desktop
     dst: /usr/share/applications/io.github.koudelkab.FileSearchManager.desktop
+  - src: installer/linux/io.github.koudelkab.HexEditor.desktop
+    dst: /usr/share/applications/io.github.koudelkab.HexEditor.desktop
   - src: installer/linux/io.github.koudelkab.LogExplorer.desktop
     dst: /usr/share/applications/io.github.koudelkab.LogExplorer.desktop
   - src: logexplorer/app/assets/logexplorer.png
@@ -112,8 +114,8 @@ scripts:
   postremove: installer/linux/package/postremove.sh
 
 # Avalonia draws through X11 and fontconfig - in a Wayland session through Wayland itself
-# (libwayland, EGL and xkbcommon, which every such desktop has); .NET needs ICU. WebKitGTK shows the hex editor
-# and the calculator inside the app (without it they open in the browser), pkexec asks for
+# (libwayland, EGL and xkbcommon, which every such desktop has); .NET needs ICU. WebKitGTK shows the
+# calculator inside the app (without it the calculator opens in the browser), pkexec asks for
 # the administrator password in Settings. Log explorer (LogExplorer/logexplorer) loads its
 # libraries at run time: the keyboard maps (xkbcommon), the cursor and input extensions of
 # X11, and EGL to draw with - a desktop has them all, so they are recommendations.

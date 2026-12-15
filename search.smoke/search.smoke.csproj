@@ -7,8 +7,8 @@
     before a release (dotnet test search.smoke).
   -->
   <PropertyGroup>
-    <TargetFramework Condition="$([MSBuild]::IsOSPlatform('Windows'))">net10.0-windows</TargetFramework>
-    <TargetFramework Condition="!$([MSBuild]::IsOSPlatform('Windows'))">net10.0</TargetFramework>
+    <TargetFramework Condition="$([MSBuild]::IsOSPlatform('Windows'))">net11.0-windows</TargetFramework>
+    <TargetFramework Condition="!$([MSBuild]::IsOSPlatform('Windows'))">net11.0</TargetFramework>
     <RootNamespace>search.Smoke</RootNamespace>
     <IsPackable>false</IsPackable>
     <!-- xunit v3 builds the tests as an executable -->

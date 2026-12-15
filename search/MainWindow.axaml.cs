@@ -370,7 +370,7 @@ namespace search
                 (Key.F1, "HintF1"),
                 (Key.F12, F12Hint),
                 FileApplications.DiffCommand(async (n,a) => await OpenDiff(n)),
-                (Key.H, "Hex editor / compare", n => (n.IsCount(1) || n.IsCount(2)) && n.All(x => !x.IsDirectory) && WebAppWindow.IsAvailable,
+                (Key.H, "Hex editor / compare", n => (n.IsCount(1) || n.IsCount(2)) && n.All(x => !x.IsDirectory),
                     async (n,a) => await Open(Apps.HexEditor, n.ToArray())),
                 (Key.L, "Log explorer", n => n.AtLeast(1) && Apps.LogExplorerAvailable,
                     async (n,a) => await Open(Apps.LogExplorer, Model.ToTextNodes(n.ToArray()).ToArray())),

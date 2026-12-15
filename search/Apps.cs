@@ -62,11 +62,10 @@ namespace search
         /// </summary>
         public const string LogExplorer = "LogExplorer";
 
-        /// <summary>
-        /// Built-in HTML apps (WebApps next to the exe). Open() shows these in a WebAppWindow
-        /// instead of starting a process.
-        /// </summary>
-        public const string HexEditor = "HexEditorAndComparer.html";
+        // The editor is a separate executable in the same publish directory.
+        public const string HexEditor = "HexEditor";
+        public static string HexEditorPath => Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "HexEditor.exe" : HexEditor);
+
         public const string Calculator = "calculator.html";
 
         /// <summary>

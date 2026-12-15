@@ -62,7 +62,7 @@ namespace search.Tests
             System.IO.File.WriteAllText(scene.Other, "other");
             //Nothing a test does starts a real program or a web view
             ProcessLauncher.Override = start => { scene.Launched.Add(start); return null; };
-            WebAppWindow.OpenOverride = (page, files) => scene.WebApps.Add((page, files, null, false));
+            WebAppWindow.OpenOverride = page => scene.WebApps.Add((page, Array.Empty<string>(), null, false));
             NativeLogExplorer.OpenOverride = (files, load, elevated) => scene.WebApps.Add((Apps.LogExplorer, files, load, elevated));
 
             var window = new MainWindow(startFileSystem: false);

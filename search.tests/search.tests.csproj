@@ -2,8 +2,8 @@
 
   <PropertyGroup>
     <!-- Windows-hosted runs also cover the WinSearchService (a Windows-only project) -->
-    <TargetFramework Condition="$([MSBuild]::IsOSPlatform('Windows'))">net10.0-windows</TargetFramework>
-    <TargetFramework Condition="!$([MSBuild]::IsOSPlatform('Windows'))">net10.0</TargetFramework>
+    <TargetFramework Condition="$([MSBuild]::IsOSPlatform('Windows'))">net11.0-windows</TargetFramework>
+    <TargetFramework Condition="!$([MSBuild]::IsOSPlatform('Windows'))">net11.0</TargetFramework>
     <RootNamespace>search.Tests</RootNamespace>
     <IsPackable>false</IsPackable>
     <!-- xunit v3 (required by Avalonia.Headless.XUnit 12) builds the tests as an executable -->

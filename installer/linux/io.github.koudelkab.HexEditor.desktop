@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Hex Editor & Comparer
+Exec=/usr/libexec/file-search-manager/HexEditor %F
+Icon=io.github.koudelkab.FileSearchManager
+StartupWMClass=hex-editor
+Categories=Development;Utility;
+Terminal=false

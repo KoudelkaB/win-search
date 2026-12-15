@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyTitle>Hex Editor &amp; Comparer</AssemblyTitle>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' == '' Or $(RuntimeIdentifier.StartsWith('win'))">
+    <ApplicationIcon>../search/app.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia.Desktop" Version="12.1.6" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.6" />
+    <PackageReference Include="Avalonia.Wayland" Version="12.1.6" />
+    <InternalsVisibleTo Include="search.tests" />
+  </ItemGroup>
+  <Import Project="..\DesktopNotices.targets" />
+
+  <!-- For a self-contained publish the SDK can omit a referenced executable's
+       dependency manifest when it regenerates the parent manifest. -->
+  <Target Name="IncludeEditorDeps" AfterTargets="AddDepsJsonAndRuntimeConfigToPublishItemsForReferencingProjects"
+          Condition="'$(_UseBuildDependencyFile)' != 'true' And '$(PublishDepsFilePath)' == ''">
+    <ItemGroup>
+      <AllPublishItemsFullPathWithTargetPath Include="$(ProjectDepsFilePath)" TargetPath="$(ProjectDepsFileName)"
+                                             CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+</Project>

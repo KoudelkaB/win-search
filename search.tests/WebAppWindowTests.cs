@@ -7,21 +7,6 @@ namespace search.Tests
 {
     public class WebAppWindowTests
     {
-        [Theory]
-        [InlineData("127.0.2651.64", true)]
-        [InlineData("127.0.2651.74", true)]
-        [InlineData("140.0.3485.44", true)]
-        [InlineData("127.0.2651.63", false)]
-        [InlineData("126.0.2592.113", false)]
-        [InlineData("", false)]
-        [InlineData(null, false)]
-        public void FileHandoffNeedsARuntimeWithFileSystemHandleApis(string runtimeVersion, bool supported)
-        {
-            Assert.SkipWhen(!System.OperatingSystem.IsWindows() && !string.IsNullOrEmpty(runtimeVersion),
-                "comparing WebView2 versions needs the WebView2 loader, which exists on Windows only");
-            Assert.Equal(supported, WebAppWindow.SupportsFileHandoff(runtimeVersion));
-        }
-
         [Fact]
         public void LayoutIsKeptPerAppAndDefaultsToTheCompactZoom()
         {
@@ -92,38 +77,14 @@ namespace search.Tests
         }
 
         [Fact]
-        public void OnlyTheHexEditorAndTheCalculatorArePages()
+        public void OnlyTheCalculatorIsAPage()
         {
-            Assert.True(WebAppWindow.IsWebApp(Apps.HexEditor));
+            Assert.False(WebAppWindow.IsWebApp(Apps.HexEditor));
             Assert.True(WebAppWindow.IsWebApp(Apps.Calculator));
             //Log explorer is a program of its own (NativeLogExplorer)
             Assert.False(WebAppWindow.IsWebApp(Apps.LogExplorer));
         }
 
-        [Fact]
-        public void ThePageLearnsWhereToFetchTheFilesItsHandlesCannotRead()
-        {
-            var plain = System.Text.Json.Nodes.JsonNode.Parse(WebAppWindow.MessageFor(Apps.HexEditor))!.AsObject();
-            var message = System.Text.Json.Nodes.JsonNode.Parse(
-                WebAppWindow.WithFallback(WebAppWindow.MessageFor(Apps.HexEditor), "https://host/files/x/"))!.AsObject();
-
-            Assert.Equal("https://host/files/x/", (string)message["fallback"]);
-            message.Remove("fallback");
-            Assert.True(System.Text.Json.Nodes.JsonNode.DeepEquals(plain, message), "the rest of the message is kept");
-        }
-
-        [Theory]
-        [InlineData("0", 2, 0)]
-        [InlineData("1", 2, 1)]
-        [InlineData("2", 2, null)]
-        [InlineData("-1", 2, null)]
-        [InlineData("+1", 2, null)]
-        [InlineData("1?x", 2, null)]
-        [InlineData("../0", 2, null)]
-        [InlineData("", 2, null)]
-        [InlineData("99999999999", 2, null)]
-        public void OnlyTheWindowsOwnFilesAreServed(string rest, int count, int? index)
-            => Assert.Equal(index, WebAppWindow.FileIndex(rest, count));
 
         static INode File(string name, ulong size)
             => new FileNode(@"C:\" + name, new NodeMetadataSnapshot(false, size, System.DateTime.MinValue));

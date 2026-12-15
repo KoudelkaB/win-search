@@ -61,7 +61,11 @@ Press `F1` anywhere to open the complete keyboard help. Press `F12` to refresh t
 
 Open the built-in offline **Calculator** with `Alt+K` or the **Calculator** button on the bottom bar. Its window fits the current mode automatically. It supports exact fractions, scientific functions and programmer operations, with history and memory (requires the Microsoft Edge WebView2 Runtime).
 
-Closing the main window exits File Search Manager and closes all built-in HTML tool windows.
+Select one or two files and press `H` for **Hex Editor & Comparer**. The first file is editable, the second is read-only. You can also launch `HexEditor` directly with zero, one or two file paths. Closing File Search Manager closes the Calculator. Hex Editor and Log Explorer run independently.
+
+The [native editor](hexeditor/) uses Avalonia and .NET 11. Run it from source with `dotnet run --project hexeditor -- file.bin other.bin` or publish it separately with `dotnet publish hexeditor -c Release -r linux-x64 --self-contained` (use `win-x64` for Windows). It uses the same runtime and Avalonia files as File Search Manager when packaged together.
+
+Use **Ctrl+G** for an offset, **Ctrl+F** to search and **F3** to cycle through hits. **F7** jumps between changed regions. The first edit opens a comparison with the original if no other file is open. **Ctrl+S** saves to a path you choose. Press **F1** for controls and shortcuts.
 
 Deletion first attempts each selected folder as one fast operation. If a locked or inaccessible item prevents that, File Search Manager continues with the largest removable subtrees and leaves only the blocked items and their required parent folders. Recycle Bin items retain their attributes and original locations; use **Restore** to put a partially recycled tree back. `Shift+Delete` uses the same best-effort behavior permanently and clears the `ReadOnly` attribute when necessary.
 
@@ -74,7 +78,7 @@ See [docs/HELP.md](docs/HELP.md) for filter syntax and detailed controls.
 Prerequisites:
 
 - Windows
-- .NET 10 SDK
+- .NET 11 SDK
 - Inno Setup 6 for installer builds
 
 Build:
@@ -83,7 +87,7 @@ Build:
 dotnet build search/search.sln
 ```
 
-Publish both self-contained binaries and build the installer in one clean step:
+Publish the self-contained applications and build the installer in one clean step:
 
 ```powershell
 .\tools\Build-Installer.ps1

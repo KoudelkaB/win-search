@@ -104,19 +104,19 @@ winit (the window), AccessKit (accessibility), regex, rayon and other Rust libra
 Their licenses and font notices are included in
 `licenses/logexplorer-THIRD-PARTY-NOTICES.txt`.
 
-### singleHtmlApps (Hex Editor and Comparer, Calculator)
+### singleHtmlApps (Calculator and the original HTML Hex Editor and Comparer)
 
 - Project: https://github.com/KoudelkaB/singleHtmlApps
 - Copyright (c) 2026 KoudelkaB
 - License: MIT (also shipped as `WebApps/LICENSE.singleHtmlApps.txt`)
 
-### System.ServiceProcess.ServiceController 10.0.14 and System.Diagnostics.EventLog 10.0.14 (Windows service only)
+### System.ServiceProcess.ServiceController 11.0.0 and System.Diagnostics.EventLog 11.0.0 (Windows service only)
 
 - Project: https://github.com/dotnet/runtime
 - Copyright (c) .NET Foundation and Contributors
 - License: MIT
 
-### .NET runtime 10
+### .NET runtime 11
 
 The Windows installer, the portable tar.gz and the .rpm and .deb packages are published
 self-contained and carry the .NET runtime. Its own third-party notices:

@@ -678,7 +678,7 @@ namespace search
                 diffItem.Click += async (_, __) => await OpenDiff(nodes);
                 openWith.Items.Add(diffItem);
             }
-            if (allFiles && nodes.Length is 1 or 2 && WebAppWindow.IsAvailable)
+            if (allFiles && nodes.Length is 1 or 2)
             {
                 var hexItem = new MenuItem { Header = L.Text("Hex editor / compare") };
                 hexItem.Click += async (_, __) => await Open(Apps.HexEditor, nodes);

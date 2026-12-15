@@ -301,10 +301,9 @@ namespace search
                 //message - unhandled it ended in the command of the key
                 else await WaitFor(() => nodes.ForEach(n => n.GetFileOrTempPath().Open("", elevated: asAdmin)));
             }
-            else if (path == Apps.LogExplorer || WebAppWindow.IsWebApp(path.Split('\0')[0]))
+            else if (path is Apps.LogExplorer or Apps.HexEditor)
             {
-                //Log explorer (a program of this build, started as an administrator on request)
-                //or a built-in HTML app in a window of this process - never elevated beyond the app
+                // Both companion programs take local paths, including extracted archive entries.
                 if (path == Apps.LogExplorer && !await ConfirmLogExplorerLoad(nodes)) return;
                 string[] files = null;
                 await WaitFor(() => files = nodes.Where(n => !n.IsDirectory).Select(n => n.GetFileOrTempPath()).ToArray());
@@ -329,7 +328,12 @@ namespace search
                     }
                     await WaitFor(() => NativeLogExplorer.Open(files, load, elevated));
                 }
-                else WebAppWindow.Open(path.Split('\0')[0], files);
+                else await WaitFor(() =>
+                {
+                    var start = new ProcessStartInfo(Apps.HexEditorPath) { UseShellExecute = false };
+                    foreach (var file in files) start.ArgumentList.Add(file);
+                    ProcessLauncher.Start(start)?.Dispose();
+                });
             }
             else
             {

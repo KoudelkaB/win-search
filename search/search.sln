@@ -11,6 +11,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "search.service", "..\search
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "search.tests", "..\search.tests\search.tests.csproj", "{459A57B3-8A33-4D55-B031-F18AA458290E}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "HexEditor", "..\hexeditor\HexEditor.csproj", "{A3044C21-EEB6-44B4-88C9-A7AE6EB4F6CA}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -69,6 +71,18 @@ Global
 		{459A57B3-8A33-4D55-B031-F18AA458290E}.Release|x64.Build.0 = Release|Any CPU
 		{459A57B3-8A33-4D55-B031-F18AA458290E}.Release|x86.ActiveCfg = Release|Any CPU
 		{459A57B3-8A33-4D55-B031-F18AA458290E}.Release|x86.Build.0 = Release|Any CPU
+		{A3044C21-EEB6-44B4-88C9-A7AE6EB4F6CA}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A3044C21-EEB6-44B4-88C9-A7AE6EB4F6CA}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A3044C21-EEB6-44B4-88C9-A7AE6EB4F6CA}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{A3044C21-EEB6-44B4-88C9-A7AE6EB4F6CA}.Debug|x64.Build.0 = Debug|Any CPU
+		{A3044C21-EEB6-44B4-88C9-A7AE6EB4F6CA}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{A3044C21-EEB6-44B4-88C9-A7AE6EB4F6CA}.Debug|x86.Build.0 = Debug|Any CPU
+		{A3044C21-EEB6-44B4-88C9-A7AE6EB4F6CA}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A3044C21-EEB6-44B4-88C9-A7AE6EB4F6CA}.Release|Any CPU.Build.0 = Release|Any CPU
+		{A3044C21-EEB6-44B4-88C9-A7AE6EB4F6CA}.Release|x64.ActiveCfg = Release|Any CPU
+		{A3044C21-EEB6-44B4-88C9-A7AE6EB4F6CA}.Release|x64.Build.0 = Release|Any CPU
+		{A3044C21-EEB6-44B4-88C9-A7AE6EB4F6CA}.Release|x86.ActiveCfg = Release|Any CPU
+		{A3044C21-EEB6-44B4-88C9-A7AE6EB4F6CA}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

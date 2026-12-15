@@ -206,6 +206,7 @@ Type: files; Name: "{autoprograms}\Win Search Help.lnk"
 Name: "installservice"; Description: "{cm:InstallService}"
 
 [Icons]
+Name: "{autoprograms}\Hex Editor & Comparer"; Filename: "{app}\HexEditor.exe"
 Name: "{autoprograms}\File Search Manager"; Filename: "{app}\FileSearchManager.exe"
 Name: "{autoprograms}\{cm:HelpShortcut}"; Filename: "{app}\FileSearchManager.exe"; Parameters: "--help"
 

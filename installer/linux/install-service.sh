@@ -6,7 +6,7 @@
 #
 # Usage: sudo installer/linux/install-service.sh [app folder]
 #   app folder: the built app (default: the folder of this script when the app is next to
-#               it - a release or the app's own Settings - otherwise search/bin/Release/net10.0
+#               it - a release or the app's own Settings - otherwise search/bin/Release/net11.0
 #               of this repository: dotnet build search -c Release)
 set -eu
 
@@ -23,7 +23,7 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 here=$(cd "$(dirname "$0")" && pwd)
-if [ -x "$here/FileSearchManager" ]; then default=$here; else default=$here/../../search/bin/Release/net10.0; fi
+if [ -x "$here/FileSearchManager" ]; then default=$here; else default=$here/../../search/bin/Release/net11.0; fi
 source=${1:-$default}
 target=/opt/file-search-manager
 unit=/etc/systemd/system/file-search-manager.service

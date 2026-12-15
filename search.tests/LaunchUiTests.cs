@@ -326,15 +326,17 @@ namespace search.Tests
         public async Task HOpensTheHexEditorWithTheSelectedFiles()
         {
             using var scene = await UiScene.Open();
-            Assert.SkipUnless(WebAppWindow.IsAvailable, "No web view on this machine");
             scene.ClickRow(scene.FileNode);
             scene.ClickRow(scene.OtherNode, held: RawInputModifiers.Control);
 
             scene.Keys(Key.H);
 
-            var app = await WebApp(scene);
-            Assert.Equal(Apps.HexEditor, app.Page);
-            Assert.Equal(new[] { scene.File, scene.Other }, app.Files.OrderBy(f => f));
+            await scene.Until(() => scene.Launched.Count > 0);
+            var app = Assert.Single(scene.Launched);
+            Assert.Equal(Apps.HexEditorPath, app.FileName);
+            Assert.False(app.UseShellExecute);
+            Assert.Equal(new[] { scene.File, scene.Other }, app.ArgumentList.OrderBy(f => f));
+            Assert.Empty(scene.WebApps);
         }
 
         [AvaloniaFact]

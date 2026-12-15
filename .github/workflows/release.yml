@@ -28,7 +28,7 @@ jobs:
 
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: '11.0.x'
 
       - id: version
         shell: bash
@@ -54,7 +54,7 @@ jobs:
           fetch-depth: 0 # MinVer needs the tag history
           submodules: true
 
-      # The H (Hex editor) and calculator pages ship inside the installer. Release with the
+      # The calculator page ships inside the installer. Release with the
       # latest upstream apps rather than the commit pinned in this repository - but never
       # with an older one: the app relies on what the pinned commit provides, so an upstream
       # branch that does not contain it yet fails the release instead of shipping older pages.
@@ -81,7 +81,7 @@ jobs:
 
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: '11.0.x'
 
       # Log explorer is a Rust program: the runner images carry rustup and Node
       - name: Rust
@@ -96,7 +96,7 @@ jobs:
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
           .\tools\Build-Installer.ps1 -Version $env:VERSION -IsccPath $iscc
-          foreach ($file in 'LogExplorer\logexplorer.exe', 'licenses\logexplorer-THIRD-PARTY-NOTICES.txt') {
+          foreach ($file in 'HexEditor.exe', 'HexEditor.dll', 'HexEditor.deps.json', 'HexEditor.runtimeconfig.json', 'LogExplorer\logexplorer.exe', 'licenses\logexplorer-THIRD-PARTY-NOTICES.txt') {
             if (-not (Test-Path "publish\app\$file")) { Write-Error "The app folder has no $file"; exit 1 }
           }
 
@@ -151,7 +151,7 @@ jobs:
 
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: '11.0.x'
 
       # Log explorer (logexplorer/, Rust). A program built on this runner would need its
       # glibc (2.39); built on Ubuntu 20.04 it runs from glibc 2.31 on - Debian 11, the
@@ -190,6 +190,8 @@ jobs:
         shell: bash
         run: |
           dotnet publish search/search.csproj -c Release -r linux-x64 --self-contained true -o publish/file-search-manager -p:RequireLogExplorer=true
+          test -x publish/file-search-manager/HexEditor
+          test -s publish/file-search-manager/HexEditor.deps.json
           test -x publish/file-search-manager/LogExplorer/logexplorer
           # It starts on this system too (it needs no display to print its options)
           publish/file-search-manager/LogExplorer/logexplorer --help 2>&1 | grep -e --combine > /dev/null

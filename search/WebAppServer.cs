@@ -7,24 +7,18 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
 namespace search
 {
     /// <summary>
-    /// Serves the built-in HTML apps and the files handed to them over loopback HTTP - the
-    /// portable replacement of WebView2's virtual host and file-handle APIs. Any engine can
-    /// show the pages then: WebKitGTK inside the app, or the user's default browser.
-    /// Bound to 127.0.0.1 only; every file is reachable solely through an unguessable
-    /// per-window session token, and requests must name this exact host (no DNS rebinding).
-    /// A stable per-user port keeps the pages' origin - and so their saved localStorage -
+    /// Serve the calculator on loopback. A stable per-user port keeps the pages' origin - and so their saved localStorage -
     /// the same from one run to the next.
     /// </summary>
     internal static class WebAppServer
     {
-        sealed record Session(string Page, string[] Files, string HandoffScript, Action<string> OnMessage);
+        sealed record Session(string Script, Action<string> OnMessage);
 
         static readonly ConcurrentDictionary<string, Session> sessions = new(StringComparer.Ordinal);
         static readonly object gate = new();
@@ -87,19 +81,17 @@ namespace search
         }
 
         /// <summary>
-        /// Register one window's page and files; returns the URL that opens the page with
-        /// them. Messages the page posts (unreadable files, calculator size, zoom) reach
-        /// onMessage as JSON text on a background thread, one after another in the order posted.
+        /// Messages about size and zoom reach onMessage as JSON text on a background thread, one after another in the order posted.
         /// The page applies the zoom as CSS zoom unless hostZoom - then the host zooms the
         /// web view itself and the page only reports the changes.
         /// </summary>
-        public static string Register(string page, string[] files, string message, double zoom, bool hostZoom,
+        public static string Register(string page, double zoom, bool hostZoom,
             Action<string> onMessage, out string token)
         {
             var baseUrl = BaseUrl;
             token = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
-            var script = HandoffScript(token, files, message, zoom, hostZoom, page == Apps.Calculator);
-            sessions[token] = new Session(page, files ?? Array.Empty<string>(), script, onMessage);
+            var script = PageScript(token, zoom, hostZoom, page == Apps.Calculator);
+            sessions[token] = new Session(script, onMessage);
             return baseUrl + "WebApps/" + Uri.EscapeDataString(page) + "?lang="
                 + Uri.EscapeDataString(CultureInfo.CurrentUICulture.Name) + "&session=" + token;
         }
@@ -167,20 +159,13 @@ namespace search
                 var content = await File.ReadAllBytesAsync(file);
                 if (name.EndsWith(".html", StringComparison.OrdinalIgnoreCase)
                     && QueryValue(query, "session") is { } token && sessions.TryGetValue(token, out var session))
-                    content = Inject(content, session.HandoffScript);
+                    content = Inject(content, session.Script);
                 await Respond(stream, 200, name.EndsWith(".html", StringComparison.OrdinalIgnoreCase)
                     ? "text/html; charset=utf-8" : "text/plain; charset=utf-8", content);
                 return;
             }
             if (parts.Length >= 3 && parts[0] == "fsm" && sessions.TryGetValue(parts[1], out var owner))
             {
-                if (method == "GET" && parts.Length == 4 && parts[2] == "file"
-                    && int.TryParse(parts[3], NumberStyles.None, CultureInfo.InvariantCulture, out var index)
-                    && index >= 0 && index < owner.Files.Length)
-                {
-                    await SendFile(stream, owner.Files[index]);
-                    return;
-                }
                 if (method == "POST" && parts.Length == 3 && parts[2] == "message")
                 {
                     try { owner.OnMessage?.Invoke(Encoding.UTF8.GetString(body ?? Array.Empty<byte>())); }
@@ -210,35 +195,6 @@ namespace search
             var head = text.IndexOf("<head>", StringComparison.OrdinalIgnoreCase);
             text = head >= 0 ? text.Insert(head + "<head>".Length, tag) : tag + text;
             return Encoding.UTF8.GetBytes(text);
-        }
-
-        static async Task SendFile(NetworkStream stream, string path)
-        {
-            //Read the content once at the handoff, retrying while a writer holds the file -
-            //a file being written must not fail the load
-            byte[] content = null;
-            Exception last = null;
-            for (var attempt = 1; attempt <= 5 && content == null; attempt++)
-            {
-                try
-                {
-                    using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                    using var memory = new MemoryStream();
-                    await file.CopyToAsync(memory);
-                    content = memory.ToArray();
-                }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-                {
-                    last = e;
-                    await Task.Delay(50 * attempt);
-                }
-            }
-            if (content == null)
-            {
-                await Respond(stream, 409, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(last?.Message ?? "Unreadable"));
-                return;
-            }
-            await Respond(stream, 200, "application/octet-stream", content);
         }
 
         static async Task<(string Method, string Target, System.Collections.Generic.Dictionary<string, string> Headers, byte[] Body)>
@@ -292,22 +248,12 @@ namespace search
             await stream.FlushAsync();
         }
 
-        /// <summary>
-        /// The server-mode counterpart of WebAppWindow's FileHandoffScript: fetches the files
-        /// of the session and feeds them to the page the same way (the Hex editor's two file
-        /// inputs). Also applies the saved zoom
-        /// (Ctrl+wheel / Ctrl+plus/minus change it) and reports the calculator's size.
-        /// </summary>
-        static string HandoffScript(string token, string[] files, string message, double zoom, bool hostZoom, bool calculator)
+        static string PageScript(string token, double zoom, bool hostZoom, bool calculator)
         {
-            //Both are embedded in a <script> element - never let them close it
-            var names = JsonSerializer.Serialize((files ?? Array.Empty<string>()).Select(Path.GetFileName).ToArray())
-                .Replace("</", "<\\/");
-            message = message?.Replace("</", "<\\/");
             var zoomText = zoom.ToString("0.###", CultureInfo.InvariantCulture);
             return $$"""
                 (() => {
-                    const token = '{{token}}', names = {{names}}, message = {{message ?? "null"}};
+                    const token = '{{token}}';
                     // One request at a time: the server handles requests in parallel, and a zoom
                     // or size overtaken by an older one would be applied last
                     let posted = Promise.resolve();
@@ -347,33 +293,6 @@ namespace search
                         window.addEventListener('resize', queue);
                         document.fonts.ready.then(queue);
                         queue();
-                    }, { once: true });
-                    if (!names.length || !message) return;
-                    const shown = id => { const e = document.getElementById(id); return e && getComputedStyle(e).display !== 'none'; };
-                    const until = async test => { for (let i = 0; i < 1200 && !test(); i++) await new Promise(r => setTimeout(r, 50)); };
-                    const transfer = list => { const dt = new DataTransfer(); list.forEach(f => dt.items.add(f)); return dt; };
-                    const read = async index => {
-                        const response = await fetch('/fsm/' + token + '/file/' + index);
-                        if (!response.ok) throw new Error(await response.text() || response.statusText);
-                        return new File([await response.blob()], names[index]);
-                    };
-                    window.addEventListener('load', async () => {
-                        const m = message;
-                        const results = await Promise.allSettled(names.map((_, i) => read(i)));
-                        const files = [], failed = [];
-                        results.forEach((r, index) => r.status === 'fulfilled'
-                            ? files.push(r.value)
-                            : failed.push({ index, error: String((r.reason && (r.reason.message || r.reason.name)) || r.reason) }));
-                        if (failed.length) post({ failed });
-                        if (!files.length) return;
-
-                        for (let i = 0; i < files.length && i < (m.inputs || []).length; i++) {
-                            const step = m.inputs[i];
-                            if (step.after) await until(() => shown(step.after));
-                            const input = document.getElementById(step.id);
-                            input.files = transfer([files[i]]).files;
-                            input.dispatchEvent(new Event('change', { bubbles: true }));
-                        }
                     }, { once: true });
                 })();
                 """;

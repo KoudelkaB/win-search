@@ -124,6 +124,32 @@ namespace search.Smoke
             await Loaded();
         }
 
+        [Fact]
+        public async Task HOpensTheFileInTheNativeHexEditor()
+        {
+            await Loaded();
+            var name = Path.GetFileName(app.Before);
+            app.Filter(name);
+            await LinuxApp.WaitFor(() => app.SelectedName() == name ? "row" : null, Live, "the file's row");
+            app.Keys("h");
+            var title = $"^{System.Text.RegularExpressions.Regex.Escape(name)} .*Hex Editor";
+            var window = await LinuxApp.WaitFor(() => X11.FindWindow(title), Live, "the hex editor window");
+            try
+            {
+                string expected = BitConverter.ToString(File.ReadAllBytes(app.Before)).Replace('-', ' ');
+                await LinuxApp.WaitUntil(() =>
+                {
+                    X11.Activate(window);
+                    X11.Key("ctrl+a");
+                    X11.Key("ctrl+c");
+                    return X11.Clipboard() == expected;
+                }, Live, "the selected bytes in the hex editor");
+            }
+            finally { X11.Close(window); }
+            await LinuxApp.WaitUntil(() => X11.FindWindow(title) == null, Live, "hex editor to close");
+            await Loaded();
+        }
+
         /// <summary>
         /// L opens the file in Log explorer, the program of the build (logexplorer/): its
         /// window is titled with the file and shows the file's rows. A build made without
