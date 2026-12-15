@@ -92,6 +92,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="search.tests" />
+    <InternalsVisibleTo Include="IndexPrototype" />
   </ItemGroup>
 
   <ItemGroup>

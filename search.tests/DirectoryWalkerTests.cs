@@ -167,7 +167,7 @@ namespace search.Tests
                 Assert.Equal(2U, native[P("sub")].Count);
                 Assert.Equal(7UL, native[P("sub")].Size);
                 //A link is the link itself: its own size, the target's directory flag, never descended
-                Assert.IsType<FileNode>(native[P("link-to-file")]);
+                Assert.IsType<PackedFile>(native[P("link-to-file")]);
                 Assert.Equal(FileAttributes.ReparsePoint, native[P("link-to-file")].Attributes);
                 Assert.Equal(5UL, native[P("link-to-file")].Size); //strlen("a.txt")
                 Assert.Equal(FileAttributes.Directory | FileAttributes.ReparsePoint, native[P("link-to-dir")].Attributes);

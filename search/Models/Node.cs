@@ -503,7 +503,7 @@ namespace search.Models
 
         // Siblings share the same prefix including the separator. A walk root
         // may already end with one, e.g. "/" or "C:\".
-        int ChildPrefixLength => this is DirectoryFileNode { LinkedPrefixLength: > 0 } folder
+        internal int ChildPrefixLength => this is DirectoryFileNode { LinkedPrefixLength: > 0 } folder
             ? folder.LinkedPrefixLength : PathLength + (path.EndsWith(PathText.Sep) ? 0 : 1);
 
         internal int PathLength => parent == null ? path.Length : parent.ChildPrefixLength + path.Length;

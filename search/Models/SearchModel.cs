@@ -1530,6 +1530,19 @@ namespace search.Models
                             Thread.Sleep(1);
                             continue;
                         }
+                        var packedSort = sort;
+                        if (files.TryPackedWindow(nodeFilter, SortComparison(packedSort), packedSort,
+                            MaterializedWindowLimit, IsCanceled,
+                            out var packedWindow, out var packedTail))
+                        {
+                            if (packedWindow == null || IsCanceled()) return null;
+                            if (!IsBulkFilesVersionStable(bulkVersion))
+                            {
+                                if (++retries > maxVersionRetries) return null;
+                                continue;
+                            }
+                            return new QueryResult(packedWindow, packedTail, "packed");
+                        }
                         var cache = snapshotCache;
                         sourceVersion = Volatile.Read(ref filesVersion);
                         if (cache != null && cache.Version == sourceVersion && cache.Filter == filter)
@@ -1631,6 +1644,12 @@ namespace search.Models
         /// </summary>
         /// <returns>null when canceled</returns>
         internal static List<INode> SelectTop(IEnumerable<INode> src, Comparison<INode> compare, int limit, Func<bool> IsCanceled = null, Func<INode, ulong> scalarKey = null)
+            => SelectTopCore(src, compare, limit, IsCanceled, scalarKey);
+
+        // A packed query sorts four-byte row IDs with the same bounded
+        // selection algorithm as a conventional list of node references.
+        internal static List<T> SelectTopCore<T>(IEnumerable<T> src, Comparison<T> compare, int limit,
+            Func<bool> IsCanceled, Func<T, ulong> scalarKey)
         {
             if (IsCanceled?.Invoke() == true) return null;
             if (limit <= 0) return new();
@@ -1639,7 +1658,7 @@ namespace search.Models
             //already a materialized list (files.Values snapshot, the Items copy) is used
             //as-is; only a lazy source (a PLINQ filter query) materializes here, executing
             //its filter in parallel on the way in.
-            var all = src as IReadOnlyList<INode> ?? src.ToList();
+            var all = src as IReadOnlyList<T> ?? src.ToList();
             if (IsCanceled?.Invoke() == true) return null;
             // When the whole result fits, read each size, count or timestamp only once.
             // A metadata change during the sort cannot change a key between comparisons.
@@ -1660,7 +1679,7 @@ namespace search.Models
             }
             // A narrow filter often leaves just a handful of files. Starting and
             // merging a parallel sort then costs far more than the comparisons.
-            var comparer = Comparer<INode>.Create(compare);
+            var comparer = Comparer<T>.Create(compare);
             if (all.Count <= 4096)
                 return all.OrderBy(x => x, comparer).Take(limit).ToList();
             return all.AsParallel().OrderBy(x => x, comparer).Take(limit).ToList();
@@ -1671,7 +1690,7 @@ namespace search.Models
         /// date sorts (smaller key = earlier row; '+' shows largest values first, so it
         /// inverts the key). Null for comparer-based sorts - names, paths, content rank.
         /// </summary>
-        static Func<INode, ulong> SortScalarKey(string sort)
+        internal static Func<INode, ulong> SortScalarKey(string sort)
         {
             if (string.IsNullOrWhiteSpace(sort) || sort.Length < 2) return null;
             Func<INode, ulong> key = sort.Substring(1) switch
@@ -1691,7 +1710,7 @@ namespace search.Models
         /// null when the quantile guarantee fails (massive ties, unlucky sample) - the
         /// caller then falls back to the exact comparer-based paths.
         /// </summary>
-        static List<INode> ScalarTop(IReadOnlyList<INode> all, Func<INode, ulong> key, int limit, Func<bool> IsCanceled)
+        static List<T> ScalarTop<T>(IReadOnlyList<T> all, Func<T, ulong> key, int limit, Func<bool> IsCanceled)
         {
             var stride = Math.Max(1, all.Count >> 12);
             var sample = new List<ulong>(all.Count / stride + 1);
@@ -1701,9 +1720,9 @@ namespace search.Models
             var threshold = sample[at];
 
             var cap = limit * 3 + 1024;
-            var candidates = new List<(ulong Key, INode Node)>(Math.Min(cap, all.Count));
+            var candidates = new List<(ulong Key, T Node)>(Math.Min(cap, all.Count));
             var total = 0;
-            Parallel.ForEach(Partitioner.Create(0, all.Count, 16384), () => new List<(ulong, INode)>(),
+            Parallel.ForEach(Partitioner.Create(0, all.Count, 16384), () => new List<(ulong, T)>(),
                 (range, state, local) =>
                 {
                     if (state.IsStopped || IsCanceled?.Invoke() == true) { state.Stop(); return local; }
@@ -1721,7 +1740,7 @@ namespace search.Models
             if (total > cap || candidates.Count < limit) return null;
 
             candidates.Sort((a, b) => a.Key.CompareTo(b.Key)); //Dense - no node access at all
-            var result = new List<INode>(limit);
+            var result = new List<T>(limit);
             for (var i = 0; i < limit; i++) result.Add(candidates[i].Node);
             return result;
         }
@@ -1733,21 +1752,21 @@ namespace search.Models
         /// than limit nodes passed (the sample misjudged the quantile). Runs the expensive
         /// comparisons (culture-aware names, path chains) across all cores.
         /// </summary>
-        static List<INode> ThresholdCandidates(IReadOnlyList<INode> all, Comparison<INode> compare, int limit, Func<bool> IsCanceled)
+        static List<T> ThresholdCandidates<T>(IReadOnlyList<T> all, Comparison<T> compare, int limit, Func<bool> IsCanceled)
         {
             //A ~4k sample nails the quantile within a few percent; aiming the threshold at
             //1.5x limit leaves an unlucky sample still admitting the whole window
             var stride = Math.Max(1, all.Count >> 12);
-            var sample = new List<INode>(all.Count / stride + 1);
+            var sample = new List<T>(all.Count / stride + 1);
             for (var i = 0; i < all.Count; i += stride) sample.Add(all[i]);
             sample.Sort(compare);
             var at = (int)Math.Min(sample.Count - 1.0, sample.Count * 1.5 * limit / all.Count);
             var threshold = sample[at];
 
             var cap = limit * 3 + 1024;
-            var candidates = new List<INode>(Math.Min(cap, all.Count));
+            var candidates = new List<T>(Math.Min(cap, all.Count));
             var total = 0;
-            Parallel.ForEach(Partitioner.Create(0, all.Count, 16384), () => new List<INode>(),
+            Parallel.ForEach(Partitioner.Create(0, all.Count, 16384), () => new List<T>(),
                 (range, state, local) =>
                 {
                     if (state.IsStopped || IsCanceled?.Invoke() == true) { state.Stop(); return local; }
@@ -1766,10 +1785,10 @@ namespace search.Models
         /// Exact top-limit for any key distribution: a worst-out heap of at most limit
         /// nodes streams over the snapshot - O(N log limit), sequential.
         /// </summary>
-        static List<INode> HeapTop(IReadOnlyList<INode> all, Comparison<INode> compare, int limit, Func<bool> IsCanceled)
+        static List<T> HeapTop<T>(IReadOnlyList<T> all, Comparison<T> compare, int limit, Func<bool> IsCanceled)
         {
             //Inverted comparer => the heap root is the worst kept node, evicted first
-            var heap = new PriorityQueue<INode, INode>(Comparer<INode>.Create((a, b) => compare(b, a)));
+            var heap = new PriorityQueue<T, T>(Comparer<T>.Create((a, b) => compare(b, a)));
             var seen = 0;
             foreach (var node in all)
             {
@@ -1778,7 +1797,7 @@ namespace search.Models
                 //Compares against the root first - a node beyond the window never sifts the heap
                 else heap.EnqueueDequeue(node, node);
             }
-            var result = new List<INode>(heap.Count);
+            var result = new List<T>(heap.Count);
             foreach (var (node, _) in heap.UnorderedItems) result.Add(node);
             result.Sort(compare);
             return result;
@@ -1887,7 +1906,8 @@ namespace search.Models
             //on one thread: half a second for 4.5 million nodes, paid for every folder that
             //a package removal or a cache cleanup deleted, while the changes behind it
             //waited for an hour.
-            var candidates = files.FilterSnapshot(n => NodePath.IsInAnyTree(n, roots, rootPaths), null);
+            var candidates = files.FilterSnapshot(n => NodePath.IsInAnyTree(n, roots, rootPaths), null,
+                allowPackedCursor: true);
             var removed = new List<INode>(candidates.Count);
             foreach (var candidate in candidates)
             {
@@ -2006,7 +2026,7 @@ namespace search.Models
             //is a full-index walk and the watcher batches a storm's worth of misses, so
             //N directories must not cost N passes.
             var changed = new List<INode>();
-            var stale = files.Values.AsParallel().Where(n =>
+            var stale = files.FilterSnapshot(n =>
             {
                 foreach (var (dirNode, prefix, onDisk) in targets)
                 {
@@ -2016,7 +2036,7 @@ namespace search.Models
                     if (!onDisk.Contains(end < 0 ? full : full.Substring(0, end))) return true;
                 }
                 return false;
-            }).ToArray();
+            }, null, allowPackedCursor: true);
             foreach (var candidate in stale)
             {
                 if (!files.TryRemove(candidate, SubtractNodeAggregates, out var actual)) continue;
@@ -2529,7 +2549,8 @@ namespace search.Models
                 await Task.Run(() =>
                 {
                     var nodes = visible ?? files.FilterSnapshot(
-                        n => !n.IsDirectory && fullFilter.Matches(n), () => token.IsCancellationRequested);
+                        n => !n.IsDirectory && fullFilter.Matches(n), () => token.IsCancellationRequested,
+                        allowPackedCursor: true);
                     if (nodes == null) return;
                     nodes.AsParallel().WithCancellation(token).ForAll(n =>
                     {
@@ -3330,9 +3351,9 @@ namespace search.Models
         /// </summary>
         /// <param name="name"></param>
         /// <returns></returns>
-        public static string FindFile(string name) => files.Values.AsParallel().FirstOrDefault(
-                  x => !x.IsDirectory &&
-                  x.Name.StartsWith(name, StringComparison.OrdinalIgnoreCase) && x.Name.Length == name.Length)?.FullName;
+        public static string FindFile(string name) => files.FilterSnapshot(
+            x => !x.IsDirectory && x.NameSpan.Equals(name, StringComparison.OrdinalIgnoreCase),
+            null, allowPackedCursor: true).FirstOrDefault()?.FullName;
 
         public static string FindFile(params string[] names)
         {
@@ -3829,7 +3850,10 @@ namespace search.Models
             CancellationToken cancellationToken)
         {
             IEnumerable<INode> source = denseNodes ?? nodes;
-            if (!source.TryGetNonEnumeratedCount(out var count))
+            int count;
+            if (source is PackedRows packed)
+                count = packed.Count;
+            else if (!source.TryGetNonEnumeratedCount(out count))
             {
                 var materialized = new List<INode>();
                 var seen = 0;

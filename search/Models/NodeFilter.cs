@@ -78,15 +78,16 @@ namespace search.Models
                 return false;
             }
 
-            public bool MatchesWalkedPath(FileNode node, bool endInLastComponent)
+            public bool MatchesWalkedPath(INode node, bool endInLastComponent)
             {
-                var length = node.PathLength;
+                var length = node is PackedFile file ? file.PathLength : ((FileNode)node).PathLength;
                 char[] rented = null;
                 Span<char> path = length <= 512 ? stackalloc char[length]
                     : (rented = ArrayPool<char>.Shared.Rent(length)).AsSpan(0, length);
                 try
                 {
-                    node.CopyPathTo(path);
+                    if (node is PackedFile packed) packed.CopyPathTo(path);
+                    else ((FileNode)node).CopyPathTo(path);
                     return MatchesPathText(path, endInLastComponent);
                 }
                 finally
@@ -257,7 +258,7 @@ namespace search.Models
             {
                 var p = inParentsName[i];
                 var matches = p.ComponentMatch ? MatchesPath(p, n)
-                    : n is FileNode { PathParent: not null } walked ? p.MatchesWalkedPath(walked, false)
+                    : n is PackedFile or FileNode { PathParent: not null } ? p.MatchesWalkedPath(n, false)
                     : p.MatchesPathText(fullPath ??= n.FullName, false);
                 if (!matches) return false;
             }
@@ -274,6 +275,39 @@ namespace search.Models
             return false;
         }
 
+        // A page is usually a series of siblings. For a single recursive
+        // component pattern, test their common ancestry just once per run.
+        // The leaf itself can still match, independently of the parent.
+        internal struct PageMatcher
+        {
+            readonly NodeFilter filter;
+            readonly Pattern component;
+            FileNode previous;
+            bool parentMatches;
+
+            public PageMatcher(NodeFilter filter)
+            {
+                this.filter = filter;
+                if (filter != null && filter.dirs.Count == 0 && filter.inName.Count == 0
+                    && filter.inParentName.Count == 0 && filter.inParentsName.Count == 1
+                    && filter.inParentsName[0].ComponentMatch)
+                    component = filter.inParentsName[0];
+            }
+
+            public bool Matches(PackedRows.Page page, int i, PackedFile cursor)
+            {
+                int slot = page.Entries[i].Parent;
+                if (component == null || slot < 0) return filter.Matches(page.Read(i, cursor));
+                var folder = page.Folder(slot);
+                if (!ReferenceEquals(previous, folder))
+                {
+                    previous = folder;
+                    parentMatches = MatchesPath(component, folder, 1);
+                }
+                return parentMatches || component.Matches(page.Name(i));
+            }
+        }
+
         /// <summary>
         /// The pattern matched against the path's components, without building the path:
         /// a '\'-less pattern cannot span a separator, so each component is tested on its
@@ -281,10 +315,10 @@ namespace search.Models
         /// a single component name (":download:" = a component named exactly "download").
         /// Only '\'-crossing patterns are matched against the materialized full path.
         /// </summary>
-        static bool MatchesPath(Pattern p, INode n)
+        static bool MatchesPath(Pattern p, INode n, int guard = 0)
         {
             var m = n;
-            for (var guard = 0; m.PathParent != null && guard < 512; guard++)
+            for (; m.PathParent != null && guard < 512; guard++)
             {
                 if (p.Matches(m.NameSpan)) return true;
                 m = m.PathParent;

@@ -63,8 +63,28 @@ namespace search.Models
             CancellationToken cancellationToken, Func<LinuxDirectoryReader> newReader,
             int maxThreads = int.MaxValue)
         {
-            var result = new ConcurrentBag<INode>();
             var directories = new ConcurrentBag<PendingDirectory>();
+            if (OperatingSystem.IsLinux())
+            {
+                // Consume each listing on its worker. Only the current batch of
+                // temporary FileNodes survives until copied to the compact pages.
+                var workers = new ConcurrentDictionary<int, PackedRows.Builder>();
+                void Store(FileNode parent, IReadOnlyList<FileNode> nodes, CancellationToken token)
+                {
+                    var rows = workers.GetOrAdd(Environment.CurrentManagedThreadId, static _ => new());
+                    foreach (var node in nodes)
+                        if (node.IsDirectory || parent == null) rows.AddDirectory(node);
+                        else rows.AddLinkedFile(node);
+                }
+                var complete = Run(rootDirectory, stallTimeout, cancellationToken, newReader, maxThreads,
+                    null, Store, PackedRows.Capacity, directories);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!complete) throw new IOException("Could not collect all directory listings.");
+                AggregateFolderSizes(directories.ToArray());
+                foreach (var rows in workers.Values) rows.Seal();
+                return new PackedRows(workers.Values);
+            }
+            var result = new ConcurrentBag<INode>();
             Run(rootDirectory, stallTimeout, cancellationToken, newReader, maxThreads, result, null, 0, directories);
             cancellationToken.ThrowIfCancellationRequested();
             AggregateFolderSizes(directories.ToArray());
@@ -408,6 +428,8 @@ namespace search.Models
             }
 
             readonly Dictionary<string, Folder> byPath = new(StringComparer.Ordinal);
+
+            public FileNode CompletedFolder(string path) => byPath[path].Node;
 
             /// <summary>The walk's root, its first node</summary>
             public void Root(FileNode root) => Came(root, null);

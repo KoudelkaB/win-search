@@ -121,7 +121,8 @@ namespace search.Models
         public static readonly IComparer<INode> ByFolderThenName =
             Comparer<INode>.Create((a, b) =>
             {
-                var c = CompareCursors(Cursor.Folder(a), Cursor.Folder(b));
+                var c = a.PathParent is { } x && b.PathParent is { } y
+                    ? Compare(x, y) : CompareCursors(Cursor.Folder(a), Cursor.Folder(b));
                 return c != 0 ? c : a.NameSpan.CompareTo(b.NameSpan, NameOrder);
             });
 
@@ -144,7 +145,7 @@ namespace search.Models
         /// </summary>
         public static string Materialize(INode n)
         {
-            if (n.PathParent == null || n is FileNode) return n.FullName;
+            if (n.PathParent == null || n is FileNode or PackedFile) return n.FullName;
 
             var names = new List<string>(8);
             var m = n;
@@ -306,7 +307,7 @@ namespace search.Models
         /// </summary>
         public static bool LeafEquals(INode n, string name)
             => n.PathParent != null
-                ? string.Equals(n.Name, name, PathText.Comparison)
+                ? n.NameSpan.Equals(name, PathText.Comparison)
                 : n.FullName.Length > name.Length
                   && n.FullName[^(name.Length + 1)] == PathText.Sep
                   && n.FullName.EndsWith(name, PathText.Comparison);
@@ -315,7 +316,8 @@ namespace search.Models
         /// The node's leaf name ends with the suffix (e.g. ".exe"), without allocation
         /// </summary>
         public static bool LeafEndsWith(INode n, string suffix)
-            => (n.PathParent != null ? n.Name : n.FullName).EndsWith(suffix, PathText.Comparison);
+            => n.PathParent != null ? n.NameSpan.EndsWith(suffix, PathText.Comparison)
+                : n.FullName.EndsWith(suffix, PathText.Comparison);
 
         /// <summary>
         /// True when some directory component of the path equals name
@@ -351,15 +353,15 @@ namespace search.Models
         /// MFT finalization processes directories top-down, so this avoids walking the
         /// complete ancestor chain independently for every one of millions of records.
         /// </summary>
-        internal static int ComputeChildPathHash(INode parent, string name)
+        internal static int ComputeChildPathHash(INode parent, ReadOnlySpan<char> name)
         {
-            if (parent == null) return (int)HashChars(FnvSeed, name ?? "");
+            if (parent == null) return (int)HashChars(FnvSeed, name);
             var hash = parent.TryGetPathHash(out var cached)
                 ? (uint)cached : HashUp(parent, MaxWalk).Hash;
             var tail = parent.PathParent == null ? parent.FullName : parent.Name;
             if (string.IsNullOrEmpty(tail) || tail[^1] != PathText.Sep)
                 hash = (hash ^ PathText.Sep) * FnvPrime;
-            return (int)HashChars(hash, name ?? "");
+            return (int)HashChars(hash, name);
         }
 
         static (uint Hash, char Last) HashUp(INode n, int budget)
@@ -378,7 +380,7 @@ namespace search.Models
             return (HashChars(hash, name), name.Length > 0 ? name[^1] : last);
         }
 
-        static uint HashChars(uint hash, string s)
+        static uint HashChars(uint hash, ReadOnlySpan<char> s)
         {
             foreach (var c in s)
                 hash = (hash ^ (PathText.IgnoreCase ? char.ToUpperInvariant(c) : c)) * FnvPrime;
@@ -463,7 +465,7 @@ namespace search.Models
             {
                 get
                 {
-                    if (node != null) return node.Name;
+                    if (node != null) return node.NameSpan;
                     if (IsBase) return s.AsSpan(0, end);
                     var sep = s.LastIndexOf(PathText.Sep, end - 1);
                     return s.AsSpan(sep + 1, end - sep - 1);

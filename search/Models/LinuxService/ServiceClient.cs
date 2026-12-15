@@ -109,7 +109,7 @@ namespace search.Models.LinuxService
             }
         }
 
-        static INode[] Walk(string root, CancellationToken cancellationToken)
+        static PackedRows Walk(string root, CancellationToken cancellationToken)
         {
             using var socket = Connect();
             using var cancel = cancellationToken.Register(() => { try { socket.Dispose(); } catch { } });
@@ -176,33 +176,53 @@ namespace search.Models.LinuxService
         }
 
         /// <summary>One chunk of a walk: its items, and the folder each run of them is in</summary>
-        sealed record Chunk(List<(string Folder, int Start, int Count)> Groups, List<FileNode> Nodes);
+        sealed record Chunk(List<Group> Groups, PackedRows.Builder Rows);
+        readonly record struct Group(string Folder, int Start, int Count, ulong Bytes, List<FileNode> Directories);
 
         static Chunk Decode(byte[] frame)
         {
             using var r = ServiceProtocol.Open(frame, out _);
-            var groups = new List<(string, int, int)>();
-            var nodes = new List<FileNode>();
+            var groups = new List<Group>();
+            var rows = new PackedRows.Builder();
             for (var left = r.ReadInt32(); left > 0; left--)
             {
                 var folder = r.ReadString();
                 var count = r.ReadInt32();
                 if (count < 0) throw new InvalidDataException("a negative item count");
-                groups.Add((folder, nodes.Count, count));
+                int start = rows.Count;
+                ulong bytes = 0;
+                List<FileNode> directories = null;
                 for (var i = 0; i < count; i++)
                 {
-                    var name = r.ReadString();
+                    // BinaryWriter strings carry their UTF-8 byte length. Decode
+                    // leaves straight into the page without an intermediate string.
+                    int length = r.Read7BitEncodedInt();
+                    int offset = (int)r.BaseStream.Position;
+                    if ((uint)length > (uint)(frame.Length - offset))
+                        throw new InvalidDataException("Invalid walk name length");
+                    var name = frame.AsSpan(offset, length);
+                    r.BaseStream.Position = offset + length;
                     var metadata = ServiceProtocol.ReadMetadata(r);
-                    // Only directories need a temporary full path to match their
-                    // independently arriving batches. The root is sent as a path.
-                    nodes.Add(ToNode(metadata.IsDirectory && folder.Length != 0
-                        ? Path.Join(folder, name) : name, metadata));
+                    if (metadata.IsDirectory)
+                    {
+                        var path = System.Text.Encoding.UTF8.GetString(name);
+                        var node = ToNode(folder.Length == 0 ? path : Path.Join(folder, path), metadata);
+                        rows.AddDirectory(node);
+                        (directories ??= new()).Add(node);
+                    }
+                    else
+                    {
+                        bytes += metadata.Size;
+                        rows.AddFile(name, metadata.ToSnapshot());
+                    }
                 }
+                groups.Add(new Group(folder, start, count, bytes, directories));
             }
-            return new Chunk(groups, nodes);
+            rows.Seal();
+            return new Chunk(groups, rows);
         }
 
-        static INode[] Assemble(IEnumerable<Chunk> chunks, CancellationToken cancellationToken)
+        static PackedRows Assemble(IEnumerable<Chunk> chunks, CancellationToken cancellationToken)
         {
             var decoded = chunks.ToList();
             var totals = new DirectoryWalker.StreamedTotals();
@@ -210,43 +230,36 @@ namespace search.Models.LinuxService
             foreach (var chunk in decoded)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                foreach (var (folder, start, count) in chunk.Groups)
+                foreach (var group in chunk.Groups)
                 {
-                    if (folder.Length == 0)
+                    if (group.Folder.Length == 0)
                     {
-                        //The root itself, first and alone
-                        if (seenRoot || count != 1) throw new InvalidDataException("a second root in a walk");
-                        totals.Root(chunk.Nodes[start]);
+                        if (seenRoot || group.Count != 1 || group.Directories == null)
+                            throw new InvalidDataException("Invalid walk root");
+                        totals.Root(group.Directories[0]);
                         seenRoot = true;
                         continue;
                     }
                     if (!seenRoot) throw new InvalidDataException("missing walk root");
-                    var pending = totals.FolderAt(folder);
-                    for (var i = start; i < start + count; i++)
-                        totals.Add(pending, chunk.Nodes[i]);
+                    var pending = totals.FolderAt(group.Folder);
+                    pending.Count += group.Count - (group.Directories?.Count ?? 0);
+                    pending.Size += group.Bytes;
+                    if (group.Directories != null)
+                        foreach (var directory in group.Directories)
+                            totals.Add(pending, directory);
                 }
             }
             cancellationToken.ThrowIfCancellationRequested();
             totals.Complete();
-            // All directory identities are known now, even for a split or
-            // out-of-order listing. Link the leaves while flattening the chunks.
-            var nodes = new INode[decoded.Sum(c => c.Nodes.Count)];
-            var at = 0;
-            foreach (var chunk in decoded)
+            // The folder table is now read-only. Link each independent chunk
+            // against final parent identities, including out-of-order batches.
+            Parallel.ForEach(decoded, new ParallelOptions { CancellationToken = cancellationToken }, chunk =>
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                foreach (var (folder, start, count) in chunk.Groups)
-                {
-                    var parent = folder.Length == 0 ? null : totals.FolderAt(folder).Node;
-                    for (var i = start; i < start + count; i++)
-                    {
-                        var node = chunk.Nodes[i];
-                        if (parent != null && node.PathParent == null) node.LinkTo(parent);
-                        nodes[at++] = node;
-                    }
-                }
-            }
-            return nodes;
+                foreach (var group in chunk.Groups)
+                    if (group.Folder.Length != 0)
+                        chunk.Rows.Link(group.Start, group.Count, totals.CompletedFolder(group.Folder));
+            });
+            return new PackedRows(decoded.Select(c => c.Rows));
         }
 
         /// <summary>A walked item as the app's own walk builds it, before the folder totals</summary>

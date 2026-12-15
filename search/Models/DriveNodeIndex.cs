@@ -14,7 +14,7 @@ namespace search.Models
     /// mutations live in a small overlay (node or tombstone), so the multi-million-node base
     /// never pays mutable dictionary key+value/node overhead.
     /// </summary>
-    internal sealed class DriveNodeIndex : IEnumerable<KeyValuePair<object, INode>>
+    internal sealed partial class DriveNodeIndex : IEnumerable<KeyValuePair<object, INode>>
     {
         internal readonly struct DeltaEntry
         {
@@ -40,6 +40,8 @@ namespace search.Models
             readonly INode[] nodeArray;
             readonly int[] slots; //dense index + 1; 0 = empty
             readonly byte[] fingerprints;
+            internal PackedRows Packed => nodes as PackedRows;
+            internal readonly List<int> Superseded;
 
             public CompactPathIndex(IReadOnlyList<INode> nodes,
                 CancellationToken cancellationToken = default)
@@ -60,11 +62,14 @@ namespace search.Models
                 fingerprints = new byte[capacity];
                 var mask = capacity - 1;
                 var uniqueCount = 0;
+                var packed = nodes as PackedRows;
+                var scratch = packed == null ? null : new PackedFile();
+                var other = packed == null ? null : new PackedFile();
 
                 for (var i = 0; i < nodes.Count; i++)
                 {
                     if ((i & 0x0FFF) == 0) cancellationToken.ThrowIfCancellationRequested();
-                    var node = nodes[i] ?? throw new ArgumentException(
+                    var node = packed?.Read(i, scratch) ?? nodes[i] ?? throw new ArgumentException(
                         "Path index cannot contain a null node.", nameof(nodes));
                     var hash = Hash(node);
                     var fingerprint = Fingerprint(hash);
@@ -83,10 +88,11 @@ namespace search.Models
                             break;
                         }
                         if (fingerprints[at] == fingerprint
-                            && NodePath.KeyEquals(NodeAt(stored - 1), node))
+                            && NodePath.KeyEquals(packed?.Read(stored - 1, other) ?? NodeAt(stored - 1), node))
                         {
                             //Same textual path: mirror dictionary assignment semantics by
                             //making the later value authoritative without another slot.
+                            if (packed != null) (Superseded ??= new()).Add(stored - 1);
                             slots[at] = i + 1;
                             inserted = true;
                             break;
@@ -221,11 +227,12 @@ namespace search.Models
             public int Count => Volatile.Read(ref count);
             public bool IsUnused => count == 0 && Base.Count == 0 && Delta.IsEmpty;
 
-            // Only valid for a dense base (one slot per path). Capture once
-            // before a parallel filter or copy, just like the delta itself.
+            // Dense bases have one slot per path. Packed pages may also include
+            // earlier versions of a duplicate read during a concurrent change.
             public List<int> ShadowedIndices(KeyValuePair<object, DeltaEntry>[] delta, Func<bool> isCanceled)
             {
                 var indices = new List<int>(delta.Length);
+                if (Base.Superseded != null) indices.AddRange(Base.Superseded);
                 for (var i = 0; i < delta.Length; i++)
                 {
                     if ((i & 0x0FFF) == 0 && isCanceled()) return null;
@@ -703,7 +710,10 @@ namespace search.Models
         /// dense ranges are matched in parallel; result order is arbitrary, like the index
         /// enumeration order the callers already expect. Null when canceled.
         /// </summary>
-        public List<INode> FilterSnapshot(Func<INode, bool> match, Func<bool> isCanceled)
+        // Only path/metadata predicates may opt in to a reusable cursor. General
+        // callers can retain or compare the input by reference and need stable views.
+        public List<INode> FilterSnapshot(Func<INode, bool> match, Func<bool> isCanceled,
+            bool allowPackedCursor = false)
         {
             ArgumentNullException.ThrowIfNull(match);
             isCanceled ??= static () => false;
@@ -714,7 +724,7 @@ namespace search.Models
             foreach (var shard in snapshot)
             {
                 var delta = shard.Delta.ToArray();
-                var dense = shard.DenseNodes;
+                var dense = shard.DenseNodes ?? shard.Base.Packed;
                 //A shard can carry an EMPTY dense array with live deltas: BeginSnapshot
                 //marks a drive whose first scan is still reading the disk, and ReplaceDrive
                 //publishes an empty base when it must preserve post-watermark mutations.
@@ -768,6 +778,8 @@ namespace search.Models
                                 if (!run.IsEmpty) local.AddRange(run.Span);
                                 start++; // First non-match already tested
                             }
+                            var packed = allowPackedCursor ? dense as PackedRows : null;
+                            var cursor = packed == null ? null : new PackedFile();
                             for (var i = start; i < range.Item2; i++)
                             {
                                 if (i == next)
@@ -775,8 +787,8 @@ namespace search.Models
                                     next = ++at < skip.Count ? skip[at] : int.MaxValue;
                                     continue;
                                 }
-                                var node = dense[i];
-                                if (match(node)) local.Add(node);
+                                var node = packed?.Read(i, cursor) ?? dense[i];
+                                if (match(node)) local.Add(packed == null ? node : packed[i]);
                             }
                             return local;
                         },
