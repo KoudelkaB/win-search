@@ -17,7 +17,7 @@ internal sealed class Hits
     {
         this.version = version;
         this.pattern = pattern;
-        if (pattern.Length is 0 or > Block) throw new ArgumentException("Search for 1 to 65,536 bytes.");
+        if (pattern.Length is 0 or > Block) throw new ArgumentException("Search for 1 to 65 536 bytes.");
         var buffer = new byte[Block + Width - 1];
         for (long offset = 0; offset <= version.Length - Width; offset += Block)
         {

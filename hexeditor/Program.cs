@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
 
 namespace HexEditor;
@@ -17,7 +18,17 @@ internal sealed class App : Application
         return builder.StartWithClassicDesktopLifetime(args);
     }
 
-    public override void Initialize() => Styles.Add(new FluentTheme());
+    public override void Initialize()
+    {
+        // Only the companion process receives the File Search Manager window's theme.
+        RequestedThemeVariant = Environment.GetEnvironmentVariable("WIN_SEARCH_HEX_THEME") switch
+        {
+            "Light" => ThemeVariant.Light,
+            "Dark" => ThemeVariant.Dark,
+            _ => ThemeVariant.Default
+        };
+        Styles.Add(new FluentTheme());
+    }
 
     public override void OnFrameworkInitializationCompleted()
     {

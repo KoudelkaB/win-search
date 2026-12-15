@@ -255,8 +255,9 @@ namespace search.Smoke
                 await WindowsApp.WaitUntil(() =>
                 {
                     var shown = window.FindAllDescendants().Select(e => e.Properties.Name.ValueOrDefault ?? "").ToArray();
-                    return files.All(file => shown.Any(s => s.Contains(Path.GetFileName(file))
-                        && s.Contains($"{new FileInfo(file).Length} bytes")));
+                    var format = new System.Globalization.NumberFormatInfo { NumberGroupSeparator = " " };
+                    return files.All(file => shown.Contains(Path.GetFileName(file))
+                        && shown.Contains(new FileInfo(file).Length.ToString("N0", format) + " bytes"));
                 }, TimeSpan.FromSeconds(30), "both files and sizes in the hex editor");
             }
             finally

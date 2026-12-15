@@ -67,6 +67,8 @@ The [native editor](hexeditor/) uses Avalonia and .NET 11. Run it from source wi
 
 Use **Ctrl+G** for an offset, **Ctrl+F** to search and **F3** to cycle through hits. **F7** jumps between changed regions. The first edit opens a comparison with the original if no other file is open. **Ctrl+S** saves to a path you choose. Press **F1** for controls and shortcuts.
 
+The comparer uses matching blocks to realign large files after insertions and deletions. Dots mark gaps. The status bar indicates when the editor compares difficult ranges by position. Alignment resumes at the next matching block.
+
 Deletion first attempts each selected folder as one fast operation. If a locked or inaccessible item prevents that, File Search Manager continues with the largest removable subtrees and leaves only the blocked items and their required parent folders. Recycle Bin items retain their attributes and original locations; use **Restore** to put a partially recycled tree back. `Shift+Delete` uses the same best-effort behavior permanently and clears the `ReadOnly` attribute when necessary.
 
 The user interface follows the Windows display language and can be switched with the language picker. English is used as a fallback; Czech, German, French, Spanish, Italian, Polish, Brazilian Portuguese, Japanese, Korean, and Simplified Chinese are also included.

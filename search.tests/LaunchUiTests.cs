@@ -334,6 +334,8 @@ namespace search.Tests
             await scene.Until(() => scene.Launched.Count > 0);
             var app = Assert.Single(scene.Launched);
             Assert.Equal(Apps.HexEditorPath, app.FileName);
+            Assert.Equal(scene.Window.ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark ? "Dark" : "Light",
+                app.Environment["WIN_SEARCH_HEX_THEME"]);
             Assert.False(app.UseShellExecute);
             Assert.Equal(new[] { scene.File, scene.Other }, app.ArgumentList.OrderBy(f => f));
             Assert.Empty(scene.WebApps);

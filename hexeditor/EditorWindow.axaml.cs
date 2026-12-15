@@ -14,6 +14,8 @@ internal sealed partial class EditorWindow : Window
 {
     const string Caption = "Hex Editor & Comparer";
     const int PreviewLimit = 4096;
+    static readonly NumberFormatInfo CountFormat = new() { NumberGroupSeparator = " " };
+    static string FormatCount(long count) => count.ToString("N0", CountFormat);
     readonly TextBox[] fields = new TextBox[ByteFormat.Numbers.Length];
     Document? document, comparison;
     Version? saved;
@@ -179,8 +181,10 @@ internal sealed partial class EditorWindow : Window
         string left = Path.GetFileName(document?.Path) ?? "";
         string right = Path.GetFileName(comparison?.Path) ?? "Original";
         Title = document == null ? Caption : (Dirty ? "* " : "") + left + (Reference == null ? "" : " ↔ " + right) + " — " + Caption;
-        LeftName.Text = document == null ? "No file open" : $"{left}{(Dirty ? " *" : "")}   ·   {document.Current.Length} bytes";
-        RightName.Text = $"{right}   ·   {Reference?.Length} bytes";
+        LeftName.Text = document == null ? "No file open" : left + (Dirty ? " *" : "");
+        LeftSize.Text = document == null ? "" : $"{FormatCount(document.Current.Length)} bytes";
+        RightName.Text = right;
+        RightSize.Text = Reference == null ? "" : $"{FormatCount(Reference.Length)} bytes";
         ToolTip.SetTip(LeftName, document?.Path);
         ToolTip.SetTip(RightName, comparison?.Path ?? document?.Path);
     }
@@ -197,8 +201,8 @@ internal sealed partial class EditorWindow : Window
             if (job.IsCancellationRequested) return;
             View.SetAlignment(map);
             PreviousDiff.IsEnabled = NextDiff.IsEnabled = map.Changes.Count > 0;
-            Report(map.Approximate ? "Large difference • middle compared by position" :
-                map.Changes.Count == 0 ? "Files are identical" : $"Changed regions   {map.Changes.Count:N0}");
+            Report(map.Changes.Count == 0 ? "Files are identical" :
+                $"Changed regions   {FormatCount(map.Changes.Count)}" + (map.Approximate ? "   •   Some ranges compared by position" : ""));
         }
         catch (Exception e) when (FileError(e) || e is OperationCanceledException or ObjectDisposedException)
         {
@@ -312,7 +316,7 @@ internal sealed partial class EditorWindow : Window
     void Inspect()
     {
         var data = View.Active;
-        BytePosition.Text = data == null ? "" : $"0x{View.Start:X8}    ·    {View.Count:N0} B";
+        BytePosition.Text = data == null ? "" : $"0x{View.Start:X8}    ·    {FormatCount(View.Count)} B";
         if (data == null) return;
         try
         {
@@ -376,7 +380,7 @@ internal sealed partial class EditorWindow : Window
         {
             var bytes = View.Active.Bytes(View.Start, (int)View.Count);
             await Clipboard.SetTextAsync(ByteFormat.Text[View.IsAscii ? 1 : 0].Decode(bytes));
-            Report($"Copied {bytes.Length:N0} bytes");
+            Report($"Copied {FormatCount(bytes.Length)} bytes");
         }
         catch (Exception e) { Report(e.Message); }
     }
@@ -401,11 +405,15 @@ internal sealed partial class EditorWindow : Window
         var map = View.Map;
         if (map.Changes.Count == 0) return;
         long cell = map.Cell(View.Start, View.Second);
-        long target = step > 0 ? map.Changes.FirstOrDefault(x => x > cell, map.Changes[0])
-            : map.Changes.LastOrDefault(x => x < cell, map.Changes[^1]);
-        bool second = map.Offset(target, false) < 0;
-        View.SelectBytes(second, map.Offset(target, second));
-        View.Focus();
+        try
+        {
+            var (target, number) = map.Changes.Jump(cell, step);
+            bool second = map.Offset(target, false) < 0;
+            View.SelectBytes(second, map.Offset(target, second));
+            View.Focus();
+            Report(map.Changes.Count == 1 ? "Only one changed region" : $"Change   {FormatCount(number)} / {FormatCount(map.Changes.Count)}");
+        }
+        catch (IOException e) { Report(e.Message); }
     }
 
     void FindBytes()
@@ -570,7 +578,9 @@ internal sealed partial class EditorWindow : Window
 
                         Ctrl+F finds text, hex or numbers. F3 and Shift+F3 cycle through matches. Enter a hit number in either header. Hit 0 goes to the start. Ctrl+Up/Down in the right pane cycles only its hits. An empty query clears the search.
 
-                        F7 and Shift+F7 jump between changes. Dots mark gaps. Escape stops a search or comparison.
+                        F7 and Shift+F7 cycle through the starts of changed regions. Dots mark gaps. Escape stops a search or comparison.
+
+                        The editor uses matching blocks to align the files after insertions and deletions. In ranges with too many differences to align, it compares bytes by position.
                         """
                 }
             }

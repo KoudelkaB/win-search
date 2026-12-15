@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Media;
+using Avalonia.Styling;
 
 namespace HexEditor;
 
@@ -13,10 +14,23 @@ public sealed class HexView : Control
 {
     const int Row = 23, Header = 29;
     static readonly Typeface Mono = new("Consolas, DejaVu Sans Mono, Liberation Mono, monospace");
-    static readonly IBrush Text = Brush.Parse("#D9E4F0"), Muted = Brush.Parse("#8296B0"),
-        Ascii = Brush.Parse("#90BFC1"), Stripe = Brush.Parse("#121925"), Line = Brush.Parse("#2B3748"),
-        Selected = Brush.Parse("#265E91"), Match = Brush.Parse("#71591F"),
-        Added = Brush.Parse("#1C553E"), Modified = Brush.Parse("#733F29");
+    sealed record Palette(IBrush Text, IBrush Muted, IBrush Ascii, IBrush Stripe, IBrush Line,
+        IBrush Selected, IBrush Match, IBrush MatchText, IBrush Added, IBrush Modified);
+
+    static readonly Palette Light = new(
+        Brush.Parse("#192F43"), Brush.Parse("#526A80"), Brush.Parse("#196165"), Brush.Parse("#F5F8FB"),
+        Brush.Parse("#CDD9E4"), Brush.Parse("#A6D8F7"), Brush.Parse("#FFE492"), Brush.Parse("#583F00"),
+        Brush.Parse("#C2EED9"), Brush.Parse("#FFD6B5"));
+    static readonly Palette Dark = new(
+        Brush.Parse("#D9E4F0"), Brush.Parse("#8296B0"), Brush.Parse("#90BFC1"), Brush.Parse("#121925"),
+        Brush.Parse("#2B3748"), Brush.Parse("#265E91"), Brush.Parse("#71591F"), Brushes.Khaki,
+        Brush.Parse("#1C553E"), Brush.Parse("#733F29"));
+
+    static readonly Pen LightCursor = new(Brush.Parse("#0052A3"), 2);
+    static readonly Pen DarkCursor = new(Brush.Parse("#87DFFF"), 2);
+
+    public HexView() => ActualThemeVariantChanged += (_, _) => InvalidateVisual();
+
     readonly Dictionary<(string, IBrush), FormattedText> glyphs = [];
     readonly Page left = new(), right = new();
     ScrollBar? scroll;
@@ -140,19 +154,22 @@ public sealed class HexView : Control
         if (left.Data == null) return;
         try
         {
-            DrawPane(context, false, left, right);
+            var colors = ActualThemeVariant == ThemeVariant.Dark ? Dark : Light;
+            DrawPane(context, false, left, right, colors);
             if (right.Data != null)
             {
-                context.FillRectangle(Line, new Rect(PaneWidth, 0, 1, Bounds.Height));
-                DrawPane(context, true, right, left);
+                context.FillRectangle(colors.Line, new Rect(PaneWidth, 0, 1, Bounds.Height));
+                DrawPane(context, true, right, left, colors);
             }
         }
         catch (IOException e) { Error?.Invoke(e.Message); }
     }
 
-    void DrawPane(DrawingContext dc, bool second, Page page, Page other)
+    void DrawPane(DrawingContext dc, bool second, Page page, Page other, Palette colors)
     {
         double origin = second ? PaneWidth : 0;
+        long focusCell = Count == 1 && other.Data != null ? Map.Cell(Start, Second) : -1;
+        var outline = colors == Dark ? DarkCursor : LightCursor;
         void Write(string text, double x, double y, IBrush brush, bool cache = true)
         {
             if (!glyphs.TryGetValue((text, brush), out var glyph))
@@ -162,37 +179,39 @@ public sealed class HexView : Control
             }
             dc.DrawText(glyph, new Point(origin + x, y));
         }
-        Write("Offset", 14, 6, Muted);
-        Write("ASCII", AsciiX, 6, Muted);
-        for (int i = 0; i < Columns; i++) Write(i.ToString("X2"), HexX + HexStep * i, 6, Muted);
-        dc.FillRectangle(Line, new Rect(origin, Header - 1, PaneWidth, 1));
+        Write("Offset", 14, 6, colors.Muted);
+        Write("ASCII", AsciiX, 6, colors.Muted);
+        for (int i = 0; i < Columns; i++) Write(i.ToString("X2"), HexX + HexStep * i, 6, colors.Muted);
+        dc.FillRectangle(colors.Line, new Rect(origin, Header - 1, PaneWidth, 1));
         for (int row = 0; row <= Rows; row++)
         {
             long first = First + row * Columns;
             if (first >= Map.Length) break;
             int y = Header + row * Row;
-            if (row % 2 == 1) dc.FillRectangle(Stripe, new Rect(origin + 1, y, PaneWidth - 1, Row));
+            if (row % 2 == 1) dc.FillRectangle(colors.Stripe, new Rect(origin + 1, y, PaneWidth - 1, Row));
             bool address = false;
             for (int i = 0; i < Columns && first + i < Map.Length; i++)
             {
                 long offset = Map.Offset(first + i, second);
                 double x = HexX + HexStep * i, ascii = AsciiX + 10 * i;
+                bool focused = first + i == focusCell;
                 if (offset < 0)
                 {
-                    Write("··", x, y + 3, Muted);
+                    if (focused) dc.DrawRectangle(null, outline, new Rect(origin + x - 2, y + 1, HexStep - 1, Row - 2));
+                    Write("··", x, y + 3, colors.Muted);
                     continue;
                 }
                 if (!address)
                 {
-                    Write(offset.ToString("X" + Digits), 14, y + 3, Muted, false);
+                    Write(offset.ToString("X" + Digits), 14, y + 3, colors.Muted, false);
                     address = true;
                 }
                 byte value = page.At(offset);
                 long peer = Map.Offset(first + i, !second);
-                IBrush? diff = other.Data == null ? null : peer < 0 ? Added : other.At(peer) != value ? Modified : null;
+                IBrush? diff = other.Data == null ? null : peer < 0 ? colors.Added : other.At(peer) != value ? colors.Modified : null;
                 bool selected = Second == second && offset >= Start && offset - Start < Count;
                 bool hit = page.Hits?.Contains(offset) == true;
-                var background = selected ? Selected : hit ? Match : diff;
+                var background = selected ? colors.Selected : hit ? colors.Match : diff;
                 if (background != null)
                 {
                     dc.FillRectangle(background, new Rect(origin + x - 2, y, HexStep - 1, Row));
@@ -200,8 +219,14 @@ public sealed class HexView : Control
                     if (diff != null && background != diff)
                         dc.FillRectangle(diff, new Rect(origin + x - 2, y + Row - 3, HexStep - 1, 3));
                 }
-                Write(value.ToString("X2"), x, y + 3, hit ? Brushes.Khaki : Text);
-                Write(value is >= 32 and <= 126 ? ((char)value).ToString() : ".", ascii, y + 3, selected ? Text : Ascii);
+                // Keep the corresponding byte easy to find even in a screen full of differences.
+                if (focused)
+                {
+                    dc.DrawRectangle(null, outline, new Rect(origin + x - 2, y + 1, HexStep - 1, Row - 2));
+                    dc.DrawRectangle(null, outline, new Rect(origin + ascii - 1, y + 1, 10, Row - 2));
+                }
+                Write(value.ToString("X2"), x, y + 3, hit ? colors.MatchText : colors.Text);
+                Write(value is >= 32 and <= 126 ? ((char)value).ToString() : ".", ascii, y + 3, selected ? colors.Text : colors.Ascii);
             }
         }
     }

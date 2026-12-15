@@ -129,6 +129,16 @@ public sealed class HexEditorTests : IDisposable
     }
 
     [Fact]
+    public void ShortFilesKeepTwoByteMatchesAcrossAGap()
+    {
+        using var a = new Document(FileWith("a", 1, 2, 3));
+        using var b = new Document(FileWith("b", 0, 1, 2));
+        var map = Alignment.Compare(a.Current, b.Current, TestContext.Current.CancellationToken);
+        Assert.Equal(map.Cell(0, false), map.Cell(1, true));
+        Assert.Equal(new long[] { 0, 3 }, map.Changes);
+    }
+
+    [Fact]
     public void DiffMapsEveryByteOnceInBothDirections()
     {
         using var a = new Document(FileWith("a"));
@@ -140,6 +150,7 @@ public sealed class HexEditorTests : IDisposable
             a.Replace(0, a.Current.Length, Sample());
             b.Replace(0, b.Current.Length, Sample());
             var map = Alignment.Compare(a.Current, b.Current, TestContext.Current.CancellationToken);
+            Assert.Equal(map.Changes.Count, map.Changes.LongCount());
             foreach (bool second in new[] { false, true })
             {
                 long n = 0;
@@ -153,6 +164,176 @@ public sealed class HexEditorTests : IDisposable
                 Assert.Equal((second ? b : a).Current.Length, n);
             }
         }
+    }
+
+    [Theory]
+    [InlineData(true, 0)]
+    [InlineData(false, 0)]
+    [InlineData(false, 91_000)]
+    public void RepeatedLogRecordsAlignDespiteDifferentTimesAndPadding(bool reverse, int prefix)
+    {
+        static byte[] Log(string time) => System.Text.Encoding.ASCII.GetBytes(
+            string.Concat(Enumerable.Repeat($"\r\n2026-09-26 {time} ERROR: Bug".PadRight(121), 3000)));
+        byte[] first = [.. new byte[prefix], .. Log("23:09:59.526")];
+        byte[] other = [.. Enumerable.Repeat((byte)32, prefix + 25), .. Log("23:13:57.059")];
+        using var a = new Document(FileWith("a", reverse ? other : first));
+        using var b = new Document(FileWith("b", reverse ? first : other));
+        var map = Alignment.Compare(a.Current, b.Current, TestContext.Current.CancellationToken);
+        if (prefix == 0)
+        {
+            Assert.Equal(-1, map.Offset(0, reverse));
+            Assert.Equal(map.Cell(0, reverse), map.Cell(25, !reverse));
+            Assert.Equal(1 + 3 * 3000, map.Changes.Count);
+            Assert.Equal(first.Length + 25, map.Length);
+        }
+        foreach (int record in new[] { 1, 200, 1500, 2999 })
+        {
+            long offset = prefix + 121 * record;
+            Assert.Equal(map.Cell(offset, reverse), map.Cell(offset + 25, !reverse));
+            Assert.Equal(map.Cell(offset + 30, reverse), map.Cell(offset + 55, !reverse));
+        }
+        Assert.Equal(map.Changes.Count, map.Changes.LongCount());
+    }
+
+    [Fact]
+    public void UnrelatedGapsDoNotPreventRealignmentAfterLargeInsertionsAndDeletions()
+    {
+        var random = new Random(455);
+        byte[] Bytes(int length)
+        {
+            var bytes = new byte[length];
+            random.NextBytes(bytes);
+            return bytes;
+        }
+        var first = Bytes(100_000);
+        var second = Bytes(290_000);
+        // Equal overall lengths and two changes of diagonal, across reader boundaries.
+        using var a = new Document(FileWith("a", [.. Bytes(3000), .. first, .. Bytes(47_000), .. second, .. Bytes(2000)]));
+        using var b = new Document(FileWith("b", [.. Bytes(48_000), .. first, .. Bytes(2000), .. second, .. Bytes(2000)]));
+        var map = Alignment.Compare(a.Current, b.Current, TestContext.Current.CancellationToken);
+        Assert.True(map.Approximate);
+        Assert.Equal(map.Cell(3000, false), map.Cell(48_000, true));
+        Assert.Equal(map.Cell(102_999, false), map.Cell(147_999, true));
+        Assert.Equal(map.Cell(150_000, false), map.Cell(150_000, true));
+        Assert.Equal(map.Cell(439_999, false), map.Cell(439_999, true));
+        Assert.Equal(map.Changes.Count, map.Changes.LongCount());
+    }
+
+    [Fact]
+    public void LocalMyersHandlesMoreThan1024EditsWithoutLongExactBlocks()
+    {
+        var bytes = new byte[6400];
+        new Random(69).NextBytes(bytes);
+        var modified = bytes.ToArray();
+        for (int i = 0; i < bytes.Length; i += 8) modified[i] ^= 0x80;
+        using var a = new Document(FileWith("a", bytes));
+        using var b = new Document(FileWith("b", modified));
+        var map = Alignment.Compare(a.Current, b.Current, TestContext.Current.CancellationToken);
+        Assert.False(map.Approximate);
+        Assert.Equal(map.Changes.Count, map.Changes.LongCount());
+    }
+
+    [Fact]
+    public void CancelledComparisonDoesNotScanTheRemainder()
+    {
+        using var a = new Document(FileWith("a", new byte[200_000]));
+        using var b = new Document(FileWith("b", new byte[300_000]));
+        Assert.Throws<OperationCanceledException>(() => Alignment.Compare(a.Current, b.Current, new CancellationToken(true)));
+    }
+
+    [Fact]
+    public void PositionalNavigationCountsDenseRegionsAndASeparateTail()
+    {
+        const int length = 300_000;
+        var bytes = new byte[length + 2048];
+        for (int i = 0; i < length; i += 2) bytes[i] = 1;
+        bytes[^1] = 1;
+        using var a = new Document(FileWith("short", new byte[length]));
+        using var b = new Document(FileWith("long", bytes));
+        var map = Alignment.Compare(a.Current, b.Current, TestContext.Current.CancellationToken);
+        Assert.True(map.Approximate);
+        Assert.Equal(150_001, map.Changes.Count);
+        Assert.Equal((131_072L, 65_537L), map.Changes.Jump(131_070, 1));
+        Assert.Equal((131_070L, 65_536L), map.Changes.Jump(131_072, -1));
+        Assert.Equal((300_000L, 150_001L), map.Changes.Jump(0, -1));
+        Assert.Equal(-1, map.Offset(length, false));
+        Assert.Equal((0L, 1L), map.Changes.Jump(length, 1));
+    }
+
+    [Fact]
+    public void OneContiguousDifferenceIsOneNavigationTarget()
+    {
+        using var a = new Document(FileWith("a", new byte[2000]));
+        using var b = new Document(FileWith("b", Enumerable.Repeat((byte)1, 2000).ToArray()));
+        var map = Alignment.Compare(a.Current, b.Current, TestContext.Current.CancellationToken);
+        Assert.Single(map.Changes);
+        Assert.Equal((0L, 1L), map.Changes.Jump(0, 1));
+        Assert.Equal((0L, 1L), map.Changes.Jump(0, -1));
+    }
+
+    [AvaloniaFact]
+    public async Task ChangeButtonsCycleThroughSeparateRegionsEvenWhenMyersGivesUp()
+    {
+        byte[] left = new byte[300_000], right = new byte[left.Length];
+        // More than 1024 edits, including a change across a reader boundary.
+        Array.Fill(right, (byte)1, 200, 1500);
+        Array.Fill(right, (byte)2, 131_070, 5);
+        right[150_000] = 3;
+        right[280_000] = 4;
+        var editor = new EditorWindow([]);
+        editor.Show();
+        try
+        {
+            await editor.Open([FileWith("a", left), FileWith("b", right)], false);
+            var view = editor.FindControl<HexView>("View");
+            var next = editor.FindControl<Button>("NextDiff");
+            var previous = editor.FindControl<Button>("PreviousDiff");
+            for (int i = 0; i < 500 && !next.IsEnabled; i++)
+                await Task.Delay(10, TestContext.Current.CancellationToken);
+            Assert.True(next.IsEnabled && previous.IsEnabled);
+            Assert.True(view.Map.Approximate);
+            view.SelectBytes(false, 10, 5);
+            void Jump(Button button, long expected)
+            {
+                button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.Equal(expected, view.Start);
+            }
+            Jump(next, 200);
+            Assert.Contains("1 / 4", editor.FindControl<TextBlock>("Status").Text);
+            Jump(next, 131_070);
+            Assert.Contains("2 / 4", editor.FindControl<TextBlock>("Status").Text);
+            Jump(next, 150_000);
+            Jump(next, 280_000);
+            Jump(next, 200);
+            Jump(previous, 280_000);
+            Jump(previous, 150_000);
+            Jump(previous, 131_070);
+            view.SelectBytes(true, 140_000);
+            Jump(next, 150_000);
+        }
+        finally { editor.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task ByteCountsKeepSpaceSeparatorsInBothThemes()
+    {
+        var editor = new EditorWindow([]);
+        editor.Show();
+        try
+        {
+            await editor.Open([FileWith("a", new byte[1_234_567]), FileWith("b", new byte[9_876])], false);
+            var view = editor.FindControl<HexView>("View");
+            view.SelectBytes(false, 0, 1_234_567);
+            foreach (var theme in new[] { Avalonia.Styling.ThemeVariant.Dark, Avalonia.Styling.ThemeVariant.Light })
+            {
+                editor.RequestedThemeVariant = theme;
+                Assert.Equal(theme, view.ActualThemeVariant);
+                Assert.Equal("1 234 567 bytes", editor.FindControl<TextBlock>("LeftSize").Text);
+                Assert.Equal("9 876 bytes", editor.FindControl<TextBlock>("RightSize").Text);
+                Assert.EndsWith("1 234 567 B", editor.FindControl<TextBlock>("BytePosition").Text);
+            }
+        }
+        finally { editor.Close(); }
     }
 
     [AvaloniaFact]

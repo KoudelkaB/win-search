@@ -3,8 +3,46 @@
         xmlns:local="clr-namespace:HexEditor"
         x:Class="HexEditor.EditorWindow" Title="Hex Editor &amp; Comparer"
         Width="1380" Height="850" MinWidth="870" MinHeight="540"
-        WindowStartupLocation="CenterScreen" RequestedThemeVariant="Dark"
-        Background="#141922" Foreground="#E1E9F2" FontSize="13">
+        WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource Surface}" Foreground="{DynamicResource Ink}" FontSize="13">
+  <Window.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Light">
+          <SolidColorBrush x:Key="Surface" Color="#F5F7FA"/>
+          <SolidColorBrush x:Key="Ink" Color="#182D40"/>
+          <SolidColorBrush x:Key="Primary" Color="#6BB9DE"/>
+          <SolidColorBrush x:Key="PrimaryInk" Color="#123246"/>
+          <SolidColorBrush x:Key="Muted" Color="#465E73"/>
+          <SolidColorBrush x:Key="Divider" Color="#CBD6E1"/>
+          <SolidColorBrush x:Key="Header" Color="#E2EFF7"/>
+          <SolidColorBrush x:Key="AccentInk" Color="#155C84"/>
+          <SolidColorBrush x:Key="ReferenceHeader" Color="#E8EDF3"/>
+          <SolidColorBrush x:Key="Canvas" Color="#FFFFFF"/>
+          <SolidColorBrush x:Key="InspectorPanel" Color="#EFF3F7"/>
+          <SolidColorBrush x:Key="ModifiedInk" Color="#9A4510"/>
+          <SolidColorBrush x:Key="AddedInk" Color="#14653E"/>
+          <SolidColorBrush x:Key="MatchInk" Color="#755600"/>
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Dark">
+          <SolidColorBrush x:Key="Surface" Color="#141922"/>
+          <SolidColorBrush x:Key="Ink" Color="#E1E9F2"/>
+          <SolidColorBrush x:Key="Primary" Color="#66DECB"/>
+          <SolidColorBrush x:Key="PrimaryInk" Color="#102A2A"/>
+          <SolidColorBrush x:Key="Muted" Color="#9AADC1"/>
+          <SolidColorBrush x:Key="Divider" Color="#394251"/>
+          <SolidColorBrush x:Key="Header" Color="#222B38"/>
+          <SolidColorBrush x:Key="AccentInk" Color="#66DECB"/>
+          <SolidColorBrush x:Key="ReferenceHeader" Color="#283343"/>
+          <SolidColorBrush x:Key="Canvas" Color="#0F141D"/>
+          <SolidColorBrush x:Key="InspectorPanel" Color="#1B222E"/>
+          <SolidColorBrush x:Key="ModifiedInk" Color="#FFB780"/>
+          <SolidColorBrush x:Key="AddedInk" Color="#76D8AC"/>
+          <SolidColorBrush x:Key="MatchInk" Color="#FADE74"/>
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+    </ResourceDictionary>
+  </Window.Resources>
   <Window.Styles>
     <Style Selector="Button">
       <Setter Property="CornerRadius" Value="5"/>
@@ -12,13 +50,13 @@
       <Setter Property="HorizontalContentAlignment" Value="Center"/>
     </Style>
     <Style Selector="Button.primary">
-      <Setter Property="Background" Value="#66DECB"/>
-      <Setter Property="Foreground" Value="#102A2A"/>
+      <Setter Property="Background" Value="{DynamicResource Primary}"/>
+      <Setter Property="Foreground" Value="{DynamicResource PrimaryInk}"/>
       <Setter Property="FontWeight" Value="SemiBold"/>
     </Style>
     <Style Selector="TextBlock.label">
       <Setter Property="VerticalAlignment" Value="Center"/>
-      <Setter Property="Foreground" Value="#9AADC1"/>
+      <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
       <Setter Property="FontSize" Value="12"/>
     </Style>
     <Style Selector="TextBox">
@@ -35,7 +73,7 @@
         <Button x:Name="Compare" Content="Compare…" ToolTip.Tip="Choose a read-only comparison file"/>
         <Button x:Name="CloseCompare" Content="Close comparison" IsVisible="False"/>
         <Button x:Name="Save" Content="Save as…" ToolTip.Tip="Ctrl+S"/>
-        <Border Background="#394251" Width="1" Margin="5,4"/>
+        <Border Background="{DynamicResource Divider}" Width="1" Margin="5,4"/>
         <Button x:Name="Undo" Content="Undo" ToolTip.Tip="Ctrl+Z"/>
         <Button x:Name="Redo" Content="Redo" ToolTip.Tip="Ctrl+Y"/>
       </StackPanel>
@@ -51,33 +89,35 @@
       <Button Grid.Column="2" x:Name="Find" Content="Find"/>
       <Button Grid.Column="3" x:Name="Prev" Content="Previous" ToolTip.Tip="Shift+F3"/>
       <Button Grid.Column="4" x:Name="Next" Content="Next" ToolTip.Tip="F3"/>
-      <Button Grid.Column="5" x:Name="PreviousDiff" Content="‹ Change" ToolTip.Tip="Shift+F7"/>
-      <Button Grid.Column="6" x:Name="NextDiff" Content="Change ›" ToolTip.Tip="F7"/>
+      <Button Grid.Column="5" x:Name="PreviousDiff" Content="‹ Change" ToolTip.Tip="Previous changed region • Shift+F7"/>
+      <Button Grid.Column="6" x:Name="NextDiff" Content="Change ›" ToolTip.Tip="Next changed region • F7"/>
     </Grid>
-    <Grid Grid.Row="2" x:Name="Headers" Background="#222B38" ColumnDefinitions="*,0">
-      <Grid ColumnDefinitions="Auto,*,Auto,Auto" Margin="16,7" ColumnSpacing="10">
-        <TextBlock Classes="label" Text="EDIT" Foreground="#66DECB"/>
+    <Grid Grid.Row="2" x:Name="Headers" Background="{DynamicResource Header}" ColumnDefinitions="*,0">
+      <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto" Margin="16,7" ColumnSpacing="10">
+        <TextBlock Classes="label" Text="EDIT" Foreground="{DynamicResource AccentInk}"/>
         <TextBlock Grid.Column="1" x:Name="LeftName" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
-        <TextBox Grid.Column="2" x:Name="HitA" Width="74" ToolTip.Tip="Hit number • 0 for start"/>
-        <TextBlock Classes="label" Grid.Column="3" x:Name="TotalA"/>
+        <TextBlock Grid.Column="2" x:Name="LeftSize" VerticalAlignment="Center" FontWeight="SemiBold"/>
+        <TextBox Grid.Column="3" x:Name="HitA" Width="74" ToolTip.Tip="Hit number • 0 for start"/>
+        <TextBlock Classes="label" Grid.Column="4" x:Name="TotalA"/>
       </Grid>
-      <Grid Grid.Column="1" x:Name="RightHeader" ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10" Background="#283343">
+      <Grid Grid.Column="1" x:Name="RightHeader" ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="10" Background="{DynamicResource ReferenceHeader}">
         <TextBlock Classes="label" Text="READ ONLY" Margin="16,0,0,0"/>
         <TextBlock Grid.Column="1" x:Name="RightName" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
-        <TextBox Grid.Column="2" x:Name="HitB" Width="74" ToolTip.Tip="Jump in comparison"/>
-        <TextBlock Classes="label" Grid.Column="3" x:Name="TotalB" Margin="0,0,24,0"/>
+        <TextBlock Grid.Column="2" x:Name="RightSize" VerticalAlignment="Center" FontWeight="SemiBold"/>
+        <TextBox Grid.Column="3" x:Name="HitB" Width="74" ToolTip.Tip="Jump in comparison"/>
+        <TextBlock Classes="label" Grid.Column="4" x:Name="TotalB" Margin="0,0,24,0"/>
       </Grid>
     </Grid>
-    <Grid Grid.Row="3" ColumnDefinitions="*,18" Background="#0F141D">
+    <Grid Grid.Row="3" ColumnDefinitions="*,18" Background="{DynamicResource Canvas}">
       <local:HexView x:Name="View" Focusable="True" ClipToBounds="True"/>
       <ScrollBar Grid.Column="1" x:Name="Scroll" Orientation="Vertical" AllowAutoHide="False"/>
       <StackPanel x:Name="Welcome" Grid.ColumnSpan="2" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12">
         <TextBlock Text="Hex Editor &amp; Comparer" FontSize="26" FontWeight="SemiBold" HorizontalAlignment="Center"/>
-        <TextBlock Text="Drop one file to edit or two to compare" Foreground="#A2B5CD" HorizontalAlignment="Center"/>
+        <TextBlock Text="Drop one file to edit or two to compare" Foreground="{DynamicResource Muted}" HorizontalAlignment="Center"/>
         <Button x:Name="Browse" Classes="primary" Content="Choose files…" HorizontalAlignment="Center" Margin="0,6"/>
       </StackPanel>
     </Grid>
-    <Grid Grid.Row="4" x:Name="Inspector" RowDefinitions="Auto,Auto" Background="#1B222E">
+    <Grid Grid.Row="4" x:Name="Inspector" RowDefinitions="Auto,Auto" Background="{DynamicResource InspectorPanel}">
       <Grid Margin="16,10" ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto" ColumnSpacing="8">
         <TextBlock Text="Selection" Classes="label"/>
         <ComboBox Grid.Column="1" x:Name="Encoding" Width="120"/>
@@ -98,12 +138,12 @@
       </Grid>
     </Grid>
     <Grid Grid.Row="5" ColumnDefinitions="Auto,*,Auto" Margin="16,7" ColumnSpacing="18">
-      <TextBlock x:Name="BytePosition" Classes="label" Foreground="#66DECB"/>
+      <TextBlock x:Name="BytePosition" Classes="label" Foreground="{DynamicResource AccentInk}"/>
       <TextBlock Grid.Column="1" x:Name="Status" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
       <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="12" x:Name="Legend">
-        <TextBlock Classes="label" Foreground="#FFB780" Text="■ Modified"/>
-        <TextBlock Classes="label" Foreground="#76D8AC" Text="■ Added / removed"/>
-        <TextBlock Classes="label" Foreground="#FADE74" Text="■ Match"/>
+        <TextBlock Classes="label" Foreground="{DynamicResource ModifiedInk}" Text="■ Modified"/>
+        <TextBlock Classes="label" Foreground="{DynamicResource AddedInk}" Text="■ Added / removed"/>
+        <TextBlock Classes="label" Foreground="{DynamicResource MatchInk}" Text="■ Match"/>
       </StackPanel>
     </Grid>
   </Grid>

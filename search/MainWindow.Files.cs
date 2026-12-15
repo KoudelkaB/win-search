@@ -328,12 +328,13 @@ namespace search
                     }
                     await WaitFor(() => NativeLogExplorer.Open(files, load, elevated));
                 }
-                else await WaitFor(() =>
+                else
                 {
                     var start = new ProcessStartInfo(Apps.HexEditorPath) { UseShellExecute = false };
+                    start.Environment["WIN_SEARCH_HEX_THEME"] = ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark ? "Dark" : "Light";
                     foreach (var file in files) start.ArgumentList.Add(file);
-                    ProcessLauncher.Start(start)?.Dispose();
-                });
+                    await WaitFor(() => ProcessLauncher.Start(start)?.Dispose());
+                }
             }
             else
             {
