@@ -25,6 +25,7 @@ namespace search.Models
     {
         readonly record struct FileLink(ulong Parent, string Name);
         const uint RootEntryNumber = 5;
+        const uint ExtendEntryNumber = 11;
         const byte NameRankMask = 0x3f;
         const byte NoNameRank = NameRankMask;
         const byte NeedsSize = 0x40;
@@ -36,6 +37,20 @@ namespace search.Models
         const uint AttributeTerminator = 0xffffffff;
         const ulong FileReferenceMask = 0xffffffffffff;
         const ulong MaxFileTime = 2650467743999999999; // DateTime.MaxValue.ToFileTimeUtc()
+
+        // A Win32 root listing omits the NTFS metadata files ($MFT through
+        // $Extend). Their absence cannot establish deletion of them or their
+        // descendants. Ordinary names starting with '$' still reconcile normally.
+        internal static bool IsVolumeMetadata(INode node)
+        {
+            while (node.PathParent is MftDirectoryNode parent)
+            {
+                if (parent.EntryNumber == RootEntryNumber)
+                    return (node.Frn & FileReferenceMask) <= ExtendEntryNumber && node.NameSpan is ['$', ..];
+                node = parent;
+            }
+            return false;
+        }
 
         public static IEnumerable<INode> GetNodes(Stream mft, int bytesPerRecord, long length,
             string driveRoot, int chunkBytes = MftChunkReader.DefaultChunkBytes,

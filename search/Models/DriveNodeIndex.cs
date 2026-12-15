@@ -307,19 +307,49 @@ namespace search.Models
             }
 
             /// <summary>
-            /// Replay a mutation made after a scan started onto its freshly prepared base.
-            /// The old live node is intentional: it contains the event's final metadata and
-            /// aggregate values, while the scan may have observed the disk just before it.
+            /// Replay the final live state of each preserved path. Directory totals are
+            /// derived from the published paths, so old totals must never shadow a rescan.
             /// </summary>
-            public void ApplyPreserved(object key, DeltaEntry entry)
+            public void ApplyPreserved(KeyValuePair<object, DeltaEntry>[] changes)
             {
-                if (entry.Node != null)
+                // Install every parent before accounting for its children. The last
+                // write to a directory can come after the last write to a child.
+                foreach (var (key, entry) in changes)
                 {
+                    if (entry.Node == null)
+                    {
+                        TryRemove(key, null, entry.Version, out _);
+                        continue;
+                    }
+                    if (entry.Node.IsDirectory && entry.Node is not ZipNode)
+                    {
+                        Base.TryGetValue(key, out var scanned);
+                        entry.Node.ResetDirectoryTotals(scanned);
+                    }
                     Set(key, entry.Node, entry.Version, forceDelta: true);
-                    return;
                 }
-                if (TryGetValue(key, out _))
-                    TryRemove(key, null, entry.Version, out _);
+
+                // Only the difference from the scan contributes. Each link has its
+                // own path. A directory contributes one entry and no bytes of its own.
+                foreach (var (key, entry) in changes)
+                {
+                    var live = entry.Node;
+                    if (live is ZipNode) continue;
+                    Base.TryGetValue(key, out var scanned);
+                    var countDelta = (live == null ? 0 : 1) - (scanned == null ? 0 : 1);
+                    var sizeDelta = (live?.IsDirectory == false ? (long)live.Size : 0)
+                        - (scanned?.IsDirectory == false ? (long)scanned.Size : 0);
+                    if (countDelta == 0 && sizeDelta == 0) continue;
+
+                    // A preserved node's PathParent may still be in the old shard.
+                    for (var path = Path.GetDirectoryName((live ?? scanned).FullName);
+                        path != null; path = Path.GetDirectoryName(path))
+                        if (TryGetValue(path, out var dir) && dir.IsDirectory)
+                        {
+                            dir.AddSizeDelta(sizeDelta);
+                            dir.AddCountDelta(countDelta);
+                        }
+                }
             }
 
             public IEnumerable<KeyValuePair<object, INode>> Entries()
@@ -494,7 +524,7 @@ namespace search.Models
         }
 
         /// <summary>
-        /// Mark an in-place metadata/aggregate mutation. Base nodes are normally not placed
+        /// Mark an in-place metadata mutation. Base nodes are normally not placed
         /// in the structural overlay; during a pending scan a delta preserves the
         /// changed identity and values if its disk snapshot predates the mutation.
         /// </summary>
@@ -588,7 +618,7 @@ namespace search.Models
                     at = current.Length;
                 }
                 var published = new Shard(root, replacement);
-                foreach (var pair in preserved) published.ApplyPreserved(pair.Key, pair.Value);
+                published.ApplyPreserved(preserved);
                 next[at] = published;
                 shards = next;
             }

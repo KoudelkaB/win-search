@@ -2033,7 +2033,8 @@ namespace search.Models
                     if (ReferenceEquals(n, dirNode) || !NodePath.IsUnder(n, dirNode, prefix)) continue;
                     var full = n.FullName;
                     var end = full.IndexOf(Path.DirectorySeparatorChar, prefix.Length);
-                    if (!onDisk.Contains(end < 0 ? full : full.Substring(0, end))) return true;
+                    if (!onDisk.Contains(end < 0 ? full : full.Substring(0, end))
+                        && !MftDriveReader.IsVolumeMetadata(n)) return true;
                 }
                 return false;
             }, null, allowPackedCursor: true);
@@ -2173,17 +2174,15 @@ namespace search.Models
             if (sizeDelta == 0 && countDelta == 0) return;
             var changed = false;
             var generation = Interlocked.Increment(ref aggregateChangeGeneration);
+            // Only the changed paths need to survive a concurrent scan. ReplaceDrive
+            // derives their ancestors' totals from the new snapshot and those paths.
             //MFT nodes already carry their parent chain. A cleanup storm can delete hundreds
             //of thousands of files; walking these references avoids Path.GetDirectoryName
             //allocations and a hash lookup for every ancestor of every deleted file.
             if (node?.PathParent != null)
             {
                 changed = ApplyAggregateDeltaToParentChain(node, sizeDelta, countDelta,
-                    dir =>
-                    {
-                        files.Touch(dir, dir);
-                        pendingAggregateRows[dir] = generation;
-                    }, ResolveCurrentDirectory) != 0;
+                    dir => pendingAggregateRows[dir] = generation, ResolveCurrentDirectory) != 0;
             }
             else
             {
@@ -2193,7 +2192,6 @@ namespace search.Models
                     {
                         if (sizeDelta != 0) d.AddSizeDelta(sizeDelta);
                         if (countDelta != 0) d.AddCountDelta(countDelta);
-                        files.Touch(d, d);
                         pendingAggregateRows[d] = generation;
                         changed = true;
                     }
@@ -2338,7 +2336,6 @@ namespace search.Models
                         if (dir?.IsDirectory != true) continue;
                         if (delta.SizeDelta != 0) dir.AddSizeDelta(delta.SizeDelta);
                         if (delta.CountDelta != 0) dir.AddCountDelta(delta.CountDelta);
-                        files.Touch(dir, dir);
                         pendingAggregateRows[dir] = generation;
                         changed = true;
                     }
@@ -2351,7 +2348,6 @@ namespace search.Models
                         {
                             if (delta.SizeDelta != 0) dir.AddSizeDelta(delta.SizeDelta);
                             if (delta.CountDelta != 0) dir.AddCountDelta(delta.CountDelta);
-                            files.Touch(dir, dir);
                             pendingAggregateRows[dir] = generation;
                             changed = true;
                         }

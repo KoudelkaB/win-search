@@ -117,6 +117,86 @@ namespace search.Tests
         }
 
         [Fact]
+        public void RootListingCannotProveDeletionOfNtfsMetadataOrItsDescendants()
+        {
+            var source = Read(new FakeMft(1024)
+                .AddRecord(sequence: 1, attributes: new[] { FakeMft.FileName(5, "$MFT") })
+                .AddEmpty(4).AddRoot().AddEmpty(5)
+                .AddRecord(directory: true, sequence: 11, attributes: new[] { FakeMft.FileName(5, "$Extend") })
+                .AddEmpty(12)
+                .AddRecord(attributes: new[] { FakeMft.FileName(11, "$UsnJrnl") })
+                .AddRecord(directory: true, attributes: new[] { FakeMft.FileName(5, "$Recycle.Bin") })
+                .AddRecord(attributes: new[] { FakeMft.FileName(25, "$file") })
+                .AddRecord(attributes: new[] { FakeMft.FileName(5, "$ordinary") }));
+
+            var index = new DriveNodeIndex();
+            index.ReplaceDrive(Root, DriveNodeIndex.PrepareDrive(source, cancellationToken: TestContext.Current.CancellationToken));
+            var metadata = index.FilterSnapshot(MftDriveReader.IsVolumeMetadata, null, allowPackedCursor: true);
+            Assert.Equal(new[] { "$MFT", "$Extend", "$UsnJrnl" }, metadata.OrderBy(n => (uint)n.Frn).Select(n => n.Name));
+        }
+
+        [Fact]
+        public void RefreshDuringAWriteUsesScannedDirectoryTotalsAndTheLiveFileSize()
+        {
+            FakeMft Image(ulong size) => new FakeMft(1024).AddEmpty(5).AddRoot()
+                .AddRecord(directory: true, attributes: new[] { FakeMft.FileName(5, "docs") })
+                .AddRecord(attributes: new[] { FakeMft.FileName(6, "active.log"), FakeMft.NonResidentData(size) });
+            var token = TestContext.Current.CancellationToken;
+            var index = new DriveNodeIndex();
+            index.ReplaceDrive(Root, DriveNodeIndex.PrepareDrive(Read(Image(10)), cancellationToken: token));
+            var watermark = index.BeginSnapshot(Root);
+
+            // The old index missed a file. A write during F12 touches both ancestors
+            // while their totals still lack the file that the new scan will discover.
+            var log = index[Path.Join(Root, "docs", "active.log")];
+            log.AddSizeDelta(5);
+            Assert.True(index.Touch(log, log));
+            SearchModel.ApplySizeDeltaToParentChain(log, 5, dir => Assert.True(index.Touch(dir, dir)));
+            var fresh = Read(Image(12).AddRecord(attributes: new[] {
+                FakeMft.FileName(6, "data.bin"), FakeMft.NonResidentData(5_000_000_000) }));
+            index.ReplaceDrive(Root, DriveNodeIndex.PrepareDrive(fresh, cancellationToken: token), watermark);
+
+            Assert.Same(log, index[log.FullName]);
+            var docs = index[Path.Join(Root, "docs")];
+            Assert.Equal(5_000_000_015UL, docs.Size);
+            Assert.Equal(2U, docs.Count);
+            Assert.Equal(docs.Size, index[Root].Size);
+            Assert.Equal((uint)index.Count - 1, index[Root].Count);
+        }
+
+        [Fact]
+        public void RefreshCountsOnlyPreservedPathsThatDifferFromTheScan()
+        {
+            var token = TestContext.Current.CancellationToken;
+            var index = new DriveNodeIndex();
+            var source = Read(new FakeMft(1024).AddEmpty(5).AddRoot()
+                .AddRecord(attributes: new[] { FakeMft.FileName(5, "gone.bin"), FakeMft.NonResidentData(17) })
+                .AddRecord(attributes: new[] {
+                    FakeMft.FileName(5, "kept.bin"), FakeMft.FileName(5, "other.bin"), FakeMft.NonResidentData(30) }));
+            var folder = FileNode.Create(Path.Join(Root, "new"), new NodeMetadataSnapshot(true, 0, default));
+            var child = FileNode.Create(Path.Join(folder.FullName, "child"), new NodeMetadataSnapshot(false, 80, default));
+            var gone = Path.Join(Root, "gone.bin");
+            index[gone] = FileNode.Create(gone, new NodeMetadataSnapshot(false, 20, default));
+            index[folder.FullName] = folder;
+            index[child.FullName] = child;
+            folder.AddSizeDelta(80);
+            folder.AddCountDelta(1);
+            var watermark = index.BeginSnapshot(Root);
+            Assert.True(index.TryRemove(gone, out _));
+            var kept = Path.Join(Root, "kept.bin");
+            index[kept] = FileNode.Create(kept, new NodeMetadataSnapshot(false, 30, default));
+            index.ReplaceDrive(Root, DriveNodeIndex.PrepareDrive(source, cancellationToken: token),
+                watermark, existsOnDisk: _ => true);
+
+            Assert.False(index.ContainsKey(gone));
+            Assert.Equal(80UL, index[folder.FullName].Size);
+            Assert.Equal(1U, index[folder.FullName].Count);
+            Assert.Equal(140UL, index[Root].Size);
+            Assert.Equal(4U, index[Root].Count);
+            Assert.Equal((uint)index.Count - 1, index[Root].Count);
+        }
+
+        [Fact]
         public void ExecutableCacheKeepsItsOwnPathsAcrossQueriesAndLiveChanges()
         {
             var source = Read(new FakeMft(1024).AddEmpty(5).AddRoot()

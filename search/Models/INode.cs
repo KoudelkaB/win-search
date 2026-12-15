@@ -89,6 +89,13 @@ namespace search.Models
         public void AddSizeDelta(long delta) =>
             Size = delta >= 0 ? Size + (ulong)delta : Size - Math.Min(Size, (ulong)-delta);
 
+        /// <summary>Keep live directory metadata but start its totals from the new scan.</summary>
+        internal void ResetDirectoryTotals(INode scanned)
+        {
+            Size = scanned?.IsDirectory == true ? scanned.Size : 0;
+            Count = scanned?.IsDirectory == true ? scanned.Count : 0;
+        }
+
         /// <summary>
         /// Adjust a directory's descendant count. The unsigned value saturates at both
         /// ends so a missed or duplicated watcher event cannot wrap the grid value.
