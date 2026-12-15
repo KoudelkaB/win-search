@@ -741,13 +741,34 @@ namespace search.Tests
             Assert.Equal(nodes.OrderBy(n => n.Size).Take(1000).Select(n => n.Size),
                 ascending.Select(n => n.Size));
 
-            //Massive ties defeat the scalar quantile too - the comparer fallback must produce
-            //the exact window
+            // Even massive ties fit the scalar path.
             var tied = Enumerable.Range(0, 50_000)
                 .Select(_ => (INode)new KeyNode((ulong)rnd.Next(3))).ToArray();
-            var tiedWindow = SearchModel.SelectTop(tied, bySizeDesc, 1000, null, n => ulong.MaxValue - n.Size);
+            var tiedWindow = SearchModel.SelectTop(tied, (_, _) => throw new InvalidOperationException(),
+                1000, null, n => ulong.MaxValue - n.Size);
             Assert.Equal(tied.OrderByDescending(n => n.Size).Take(1000).Select(n => n.Size),
                 tiedWindow.Select(n => n.Size));
+        }
+
+        [Fact]
+        public void ScalarWindowKeepsBetterRowsEvenAfterFillingWithTies()
+        {
+            var rows = Enumerable.Range(0, 100_003).ToArray();
+            ulong Key(int i) => i >= 99_800 ? (ulong)(i - 99_800) : ulong.MaxValue;
+            var result = SearchModel.SelectTopCore(rows, (_, _) => throw new InvalidOperationException(),
+                1000, null, Key);
+            Assert.Equal(rows.Select(Key).Order().Take(1000), result.Select(Key));
+            Assert.Equal(1000, result.Distinct().Count());
+        }
+
+        [Fact]
+        public void ScalarWindowRecoversWhenTheSampleMissesTheBestRows()
+        {
+            var rows = Enumerable.Range(0, 65536).ToArray();
+            ulong Key(int i) => i % 16 == 0 ? ulong.MaxValue : (ulong)i;
+            var result = SearchModel.SelectTopCore(rows, (a, b) => Key(a).CompareTo(Key(b)),
+                100, null, Key);
+            Assert.Equal(rows.OrderBy(Key).Take(100), result);
         }
 
         [Fact]

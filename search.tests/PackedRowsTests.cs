@@ -150,6 +150,32 @@ namespace search.Tests
         }
 
         [Fact]
+        public void OverlappingWindowsDoNotOverwriteEachOthersRowIds()
+        {
+            var index = new DriveNodeIndex();
+            index.ReplaceDrive(Root, DriveNodeIndex.PrepareDrive(Rows(Root, 8000),
+                cancellationToken: TestContext.Current.CancellationToken));
+            // Start the second query inside the first sort, after filtering filled its buffer.
+            bool nested = false;
+            int Compare(INode a, INode b)
+            {
+                if (!nested)
+                {
+                    nested = true;
+                    Assert.True(index.TryPackedWindow(new NodeFilter("00001"), null, null, 10,
+                        () => false, out var other, out _));
+                    Assert.Equal(Name(1), Assert.Single(other).Name);
+                }
+                return a.Size.CompareTo(b.Size);
+            }
+            Assert.True(index.TryPackedWindow(new NodeFilter("079"), Compare, "+Name", 1000,
+                () => false, out var window, out _));
+            Assert.True(nested);
+            Assert.Equal(Enumerable.Range(1, 8000).Where(i => Name(i).Contains("079")).Select(Name),
+                window.Select(n => n.Name));
+        }
+
+        [Fact]
         public void ParallelProjectionAndNumericSortsAgreeWithOrdinaryRows()
         {
             var rows = Rows(Root, 2233, 5123);

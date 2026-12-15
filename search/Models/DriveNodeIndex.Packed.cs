@@ -1,5 +1,4 @@
 using System;
-using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
@@ -11,6 +10,21 @@ namespace search.Models
 {
     internal sealed partial class DriveNodeIndex
     {
+        // A window needs one ID per indexed row. Keep one buffer across worker
+        // threads instead of retaining a rounded-up ArrayPool bucket per thread.
+        // Overlapping queries take exclusive ownership of separate arrays.
+        int[] windowIds;
+
+        int[] TakeWindowIds(int capacity)
+        {
+            var ids = Interlocked.Exchange(ref windowIds, null);
+            if (ids != null && ids.Length >= capacity && ids.Length / 2 <= capacity) return ids;
+            // Leave room for live additions without resizing on every new file.
+            int spare = Math.Min(8192, capacity / 16);
+            if (capacity > Array.MaxLength - spare) spare = 0;
+            return GC.AllocateUninitializedArray<int>(capacity + spare);
+        }
+
         // Capture the bases and their live overlays once, exactly as FilterSnapshot
         // does. IDs are local to this query. Positive IDs address a page and slot,
         // complemented IDs refer to overlay, archive and other conventional nodes.
@@ -24,7 +38,7 @@ namespace search.Models
             if (!Array.Exists(snapshot, s => s.Base.Packed != null)) return false;
             var sources = snapshot.Select(s => (Shard: s, Changes: s.Delta.ToArray())).ToArray();
             int capacity = sources.Sum(s => checked(s.Shard.Base.Count + s.Changes.Length));
-            var ids = ArrayPool<int>.Shared.Rent(capacity);
+            var ids = TakeWindowIds(capacity);
             try
             {
                 var query = new PackedQuery(ids, filter, canceled);
@@ -56,7 +70,7 @@ namespace search.Models
                 window = query.Select(compare, sort, limit);
                 return true;
             }
-            finally { ArrayPool<int>.Shared.Return(ids); }
+            finally { Interlocked.CompareExchange(ref windowIds, ids, null); }
         }
 
         sealed class PackedQuery

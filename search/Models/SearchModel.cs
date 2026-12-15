@@ -1704,10 +1704,9 @@ namespace search.Models
         }
 
         /// <summary>
-        /// The scalar-key twin of ThresholdCandidates + the final sort: the sweep extracts
-        /// each node's key once and everything after runs on dense key/node pairs. Returns
-        /// null when the quantile guarantee fails (massive ties, unlucky sample) - the
-        /// caller then falls back to the exact comparer-based paths.
+        /// Sort only rows strictly better than the sampled threshold. At most limit
+        /// ties can ever be needed, even when millions of files have Count = 1.
+        /// An unlucky sample still falls back to the exact comparer-based paths.
         /// </summary>
         static List<T> ScalarTop<T>(IReadOnlyList<T> all, Func<T, ulong> key, int limit, Func<bool> IsCanceled)
         {
@@ -1718,29 +1717,55 @@ namespace search.Models
             var at = (int)Math.Min(sample.Count - 1.0, sample.Count * 1.5 * limit / all.Count);
             var threshold = sample[at];
 
-            var cap = limit * 3 + 1024;
-            var candidates = new List<(ulong Key, T Node)>(Math.Min(cap, all.Count));
-            var total = 0;
-            Parallel.ForEach(Partitioner.Create(0, all.Count, 16384), () => new List<(ulong, T)>(),
-                (range, state, local) =>
+            int cap = (int)Math.Min(all.Count, 3L * limit + 1024);
+            var keys = GC.AllocateUninitializedArray<ulong>(cap);
+            var positions = GC.AllocateUninitializedArray<int>(cap);
+            var ties = GC.AllocateUninitializedArray<int>(limit);
+            int better = 0, tied = 0;
+            const int batch = 2048;
+            var sweep = Parallel.For(0, (all.Count - 1) / batch + 1, (block, state) =>
+            {
+                if (state.IsStopped || IsCanceled?.Invoke() == true) { state.Stop(); return; }
+                // Grow from both ends of a private batch. Merge once per batch,
+                // avoiding per-row contention and retaining only source indices.
+                Span<int> rows = stackalloc int[batch];
+                Span<ulong> localKeys = stackalloc ulong[batch];
+                int count = 0, tail = batch;
+                bool needTies = Volatile.Read(ref tied) < limit;
+                int start = block * batch;
+                int end = start + Math.Min(batch, all.Count - start);
+                for (int i = start; i < end; i++)
                 {
-                    if (state.IsStopped || IsCanceled?.Invoke() == true) { state.Stop(); return local; }
-                    var found = 0;
-                    for (var i = range.Item1; i < range.Item2; i++)
+                    ulong k = key(all[i]);
+                    if (k < threshold)
                     {
-                        var node = all[i];
-                        var k = key(node);
-                        if (k <= threshold) { local.Add((k, node)); found++; }
+                        rows[count] = i;
+                        localKeys[count++] = k;
                     }
-                    if (Interlocked.Add(ref total, found) > cap) state.Stop();
-                    return local;
-                },
-                local => { lock (candidates) candidates.AddRange(local); });
-            if (total > cap || candidates.Count < limit) return null;
+                    else if (needTies && k == threshold) rows[--tail] = i;
+                }
+                if (count != 0)
+                {
+                    int offset = Interlocked.Add(ref better, count) - count;
+                    if (offset > cap - count) { state.Stop(); return; }
+                    rows[..count].CopyTo(positions.AsSpan(offset));
+                    localKeys[..count].CopyTo(keys.AsSpan(offset));
+                }
+                if (tail < batch)
+                {
+                    // Reservations may cross the limit. Only copy the prefix we need.
+                    int length = batch - tail;
+                    int offset = Interlocked.Add(ref tied, length) - length;
+                    if (offset < limit)
+                        rows.Slice(tail, Math.Min(length, limit - offset)).CopyTo(ties.AsSpan(offset));
+                }
+            });
+            if (!sweep.IsCompleted || better < limit - tied || IsCanceled?.Invoke() == true) return null;
 
-            candidates.Sort((a, b) => a.Key.CompareTo(b.Key)); //Dense - no node access at all
+            Array.Sort(keys, positions, 0, better);
             var result = new List<T>(limit);
-            for (var i = 0; i < limit; i++) result.Add(candidates[i].Node);
+            for (int i = 0; i < Math.Min(better, limit); i++) result.Add(all[positions[i]]);
+            for (int i = 0; result.Count < limit; i++) result.Add(all[ties[i]]);
             return result;
         }
 
