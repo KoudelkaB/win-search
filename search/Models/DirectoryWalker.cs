@@ -68,7 +68,9 @@ namespace search.Models
             Run(rootDirectory, stallTimeout, cancellationToken, newReader, maxThreads, result, null, 0, directories);
             cancellationToken.ThrowIfCancellationRequested();
             AggregateFolderSizes(directories.ToArray());
-            return result;
+            // ConcurrentBag enumeration takes a snapshot anyway. Keep that dense
+            // array for the index instead of copying it again into a growing list.
+            return result.ToArray();
         }
 
         /// <summary>
@@ -178,6 +180,7 @@ namespace search.Models
                 {
                     if (token.IsCancellationRequested || cancellationToken.IsCancellationRequested
                         || Volatile.Read(ref ending)) return false;
+                    node.LinkTo(current.Node);
                     //Another file system mounted here is its own root (Linux) - never part of this one
                     if (node.IsDirectory && FsRoots.IsForeignMountPoint(node.FullName, rootPath)) return true;
                     List<FileNode> full = null;
@@ -452,8 +455,13 @@ namespace search.Models
                         folder.Parent.Count += folder.Count;
                         folder.Parent.Size += folder.Size;
                     }
-                foreach (var (_, folder) in folders)
+                // Parents first: a child's hash and path length reuse its parent's.
+                // The service may have sent the children before the folder itself.
+                for (var i = folders.Length - 1; i >= 0; i--)
                 {
+                    var folder = folders[i].Value;
+                    if (folder.Parent != null && folder.Node.PathParent == null)
+                        folder.Node.LinkTo(folder.Parent.Node);
                     folder.Node.AddSize(folder.Size);
                     folder.Node.AddCountDelta(folder.Count);
                 }

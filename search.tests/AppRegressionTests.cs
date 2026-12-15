@@ -50,6 +50,16 @@ namespace search.Tests
             => Assert.Equal(deferred, SearchModel.DefersLoadingBatch(loading, changes));
 
         [Fact]
+        public void ManualRescansKeepParallelismWithHeadroom()
+        {
+            const long mb = 1024 * 1024;
+            Assert.False(SearchModel.StaggerRescans(800 * mb, 16384 * mb, 6000 * mb, 15000 * mb));
+            Assert.True(SearchModel.StaggerRescans(900 * mb, 4096 * mb, 1000 * mb, 3800 * mb));
+            Assert.True(SearchModel.StaggerRescans(800 * mb, 16384 * mb, 14500 * mb, 15000 * mb));
+            Assert.False(SearchModel.StaggerRescans(800 * mb, 0, 0, 0));
+        }
+
+        [Fact]
         public void DriveScanRequestsCoalesceReasonsWithoutLosingRequestsDuringAScan()
         {
             var requests = new DriveScanRequestAccumulator();
@@ -514,6 +524,35 @@ namespace search.Tests
 
             Assert.Equal(new ulong[] { 1, 3, 4 }, visible.Select(n => n.Size));
             Assert.Equal(new ulong[] { 1, 3, 4 }, window.VisibleSnapshot().Select(n => n.Size));
+        }
+
+        [Fact]
+        public void SingleWatcherEditOnlyPublishesActualVisibleChanges()
+        {
+            var nodes = Enumerable.Range(1, 5).Select(i => new KeyNode((ulong)i * 10)).ToList();
+            var window = new LiveResultWindow<KeyNode>(3, 2, 1);
+            window.Reset(nodes.ToList(), unknownTail: true);
+            var visible = new System.Collections.ObjectModel.ObservableCollection<KeyNode>(window.VisibleSnapshot());
+            var notifications = 0;
+            visible.CollectionChanged += (_, _) => notifications++;
+            var operations = new List<LiveResultWindow<KeyNode>.Operation>();
+            void Edit(KeyNode node, ulong size)
+            {
+                node.SetSize(size);
+                operations.Clear();
+                window.ApplySmallBatch(new[] { node }, _ => true,
+                    (a, b) => a.Size.CompareTo(b.Size), operations);
+                LiveResultWindow<KeyNode>.ApplyOperations(visible, operations);
+                Assert.True(window.VisibleEquals(visible));
+            }
+
+            Edit(nodes[1], 21);
+            Assert.Equal(0, notifications);
+            Edit(nodes[1], 1);
+            Assert.Equal(2, notifications); // No temporary promotion from the reserve
+            Assert.Same(nodes[1], visible[0]);
+            Edit(nodes[4], 100);
+            Assert.Equal(4, window.KnownCount); // A later hidden row may now precede it
         }
 
         [Fact]

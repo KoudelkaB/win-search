@@ -78,7 +78,6 @@ namespace search.Models
         int namesLength;
         Entry[] entries = new Entry[256];
         int count;
-        char[] chars = new char[256];
 
         /// <param name="identity">
         /// The user the ReadOnly attribute is computed for - the file system service lists
@@ -177,7 +176,8 @@ namespace search.Models
             => statx(dirfd, path, flags, mask, buffer);
 
         /// <summary>
-        /// Call add for every entry of the directory, until it returns false. False when the
+        /// Call add with each leaf name and metadata. The walker links it to the
+        /// directory before handing it on. Stop when add returns false. False when the
         /// directory cannot be opened (unreadable, vanished, replaced by a symbolic link) - it
         /// is then skipped, like the managed enumeration with IgnoreInaccessible does.
         /// Entries that vanish between the listing and their stat are left out. An entry that
@@ -194,7 +194,6 @@ namespace search.Models
             if (fd < 0) return false;
             try
             {
-                var prefix = directory.EndsWith('/') ? directory : directory + "/";
                 fixed (byte* p = buffer)
                     while (true)
                     {
@@ -206,7 +205,7 @@ namespace search.Models
                             break;
                         }
                         ParseBatch(buffer.AsSpan(0, (int)read));
-                        if (!AddBatch(fd, prefix, add)) break;
+                        if (!AddBatch(fd, add)) break;
                     }
                 return true;
             }
@@ -217,13 +216,13 @@ namespace search.Models
         }
 
         /// <summary>Stat and add the parsed batch in inode order; false ends the listing</summary>
-        bool AddBatch(int fd, string prefix, Func<FileNode, bool> add)
+        bool AddBatch(int fd, Func<FileNode, bool> add)
         {
             entries.AsSpan(0, count).Sort();
             fixed (byte* namePtr = names)
                 for (var i = 0; i < count; i++)
                 {
-                    var node = Stat(fd, prefix, namePtr, in entries[i], out var failed);
+                    var node = Stat(fd, namePtr, in entries[i], out var failed);
                     if (failed) return false;
                     if (node != null && !add(node)) return false;
                 }
@@ -245,7 +244,7 @@ namespace search.Models
 
         /// <summary>The entry's node; null when it vanished since the listing</summary>
         /// <param name="failed">It exists but cannot be stat-ed</param>
-        FileNode Stat(int fd, string prefix, byte* namePtr, in Entry entry, out bool failed)
+        FileNode Stat(int fd, byte* namePtr, in Entry entry, out bool failed)
         {
             failed = false;
             Statx sx;
@@ -267,7 +266,7 @@ namespace search.Models
             }
 
             var hidden = entry.NameLength > 0 && names[entry.NameOffset] == (byte)'.';
-            return FileNode.Create(Combine(prefix, entry),
+            return FileNode.Create(Encoding.UTF8.GetString(names, entry.NameOffset, entry.NameLength),
                 Describe(in sx, targetMode, hidden).ToSnapshot(identity ?? ProcessIdentity, utcTimes));
         }
 
@@ -360,15 +359,6 @@ namespace search.Models
 
         //Outside DateTimeOffset's range FromUnixTimeSeconds throws and FileNode keeps the default
         static bool InRange(long seconds) => seconds >= -62_135_596_800L && seconds <= 253_402_300_799L;
-
-        /// <summary>prefix + the entry's name, decoded from UTF-8 like the managed enumeration does</summary>
-        string Combine(string prefix, in Entry entry)
-        {
-            var bytes = names.AsSpan(entry.NameOffset, entry.NameLength);
-            if (chars.Length < bytes.Length) chars = new char[bytes.Length]; //UTF-16 never needs more units than UTF-8 bytes
-            var length = Encoding.UTF8.GetChars(bytes, chars);
-            return string.Concat(prefix.AsSpan(), chars.AsSpan(0, length));
-        }
 
         /// <summary>
         /// The entries of one getdents64 result: its linux_dirent64 records without "." and

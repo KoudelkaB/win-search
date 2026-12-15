@@ -109,7 +109,7 @@ namespace search.Models.LinuxService
             }
         }
 
-        static List<FileNode> Walk(string root, CancellationToken cancellationToken)
+        static INode[] Walk(string root, CancellationToken cancellationToken)
         {
             using var socket = Connect();
             using var cancel = cancellationToken.Register(() => { try { socket.Dispose(); } catch { } });
@@ -189,20 +189,24 @@ namespace search.Models.LinuxService
                 var count = r.ReadInt32();
                 if (count < 0) throw new InvalidDataException("a negative item count");
                 groups.Add((folder, nodes.Count, count));
-                //The root's group (no folder) holds its whole path
-                var prefix = folder.Length == 0 ? null : ServiceProtocol.PrefixOf(folder);
                 for (var i = 0; i < count; i++)
-                    nodes.Add(ToNode(prefix == null ? r.ReadString() : ServiceProtocol.ReadString(r, frame, prefix),
-                        ServiceProtocol.ReadMetadata(r)));
+                {
+                    var name = r.ReadString();
+                    var metadata = ServiceProtocol.ReadMetadata(r);
+                    // Only directories need a temporary full path to match their
+                    // independently arriving batches. The root is sent as a path.
+                    nodes.Add(ToNode(metadata.IsDirectory && folder.Length != 0
+                        ? Path.Join(folder, name) : name, metadata));
+                }
             }
             return new Chunk(groups, nodes);
         }
 
-        static List<FileNode> Assemble(IEnumerable<Chunk> chunks, CancellationToken cancellationToken)
+        static INode[] Assemble(IEnumerable<Chunk> chunks, CancellationToken cancellationToken)
         {
             var decoded = chunks.ToList();
-            var nodes = new List<FileNode>(decoded.Sum(c => c.Nodes.Count));
             var totals = new DirectoryWalker.StreamedTotals();
+            var seenRoot = false;
             foreach (var chunk in decoded)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -211,21 +215,37 @@ namespace search.Models.LinuxService
                     if (folder.Length == 0)
                     {
                         //The root itself, first and alone
-                        if (nodes.Count > 0 || count != 1) throw new InvalidDataException("a second root in a walk");
+                        if (seenRoot || count != 1) throw new InvalidDataException("a second root in a walk");
                         totals.Root(chunk.Nodes[start]);
-                        nodes.Add(chunk.Nodes[start]);
+                        seenRoot = true;
                         continue;
                     }
+                    if (!seenRoot) throw new InvalidDataException("missing walk root");
                     var pending = totals.FolderAt(folder);
                     for (var i = start; i < start + count; i++)
-                    {
                         totals.Add(pending, chunk.Nodes[i]);
-                        nodes.Add(chunk.Nodes[i]);
-                    }
                 }
             }
             cancellationToken.ThrowIfCancellationRequested();
             totals.Complete();
+            // All directory identities are known now, even for a split or
+            // out-of-order listing. Link the leaves while flattening the chunks.
+            var nodes = new INode[decoded.Sum(c => c.Nodes.Count)];
+            var at = 0;
+            foreach (var chunk in decoded)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                foreach (var (folder, start, count) in chunk.Groups)
+                {
+                    var parent = folder.Length == 0 ? null : totals.FolderAt(folder).Node;
+                    for (var i = start; i < start + count; i++)
+                    {
+                        var node = chunk.Nodes[i];
+                        if (parent != null && node.PathParent == null) node.LinkTo(parent);
+                        nodes[at++] = node;
+                    }
+                }
+            }
             return nodes;
         }
 

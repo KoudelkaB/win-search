@@ -72,7 +72,22 @@ namespace search.Tests
             var root = OperatingSystem.IsWindows() ? @"Q:\" : "/";
             var path = Path.Combine(root, "Data", "Src", "Work", "Příloha.txt");
             var node = new FileNode(path, new NodeMetadataSnapshot(false, 0, default));
-            Assert.Equal(matches, new NodeFilter(filter.Replace('/', Path.DirectorySeparatorChar)).Matches(node));
+            var pattern = new NodeFilter(filter.Replace('/', Path.DirectorySeparatorChar));
+            Assert.Equal(matches, pattern.Matches(node));
+
+            var parent = FileNode.Create(root, new NodeMetadataSnapshot(true, 0, default));
+            foreach (var name in new[] { "Data", "Src", "Work", "Příloha.txt" })
+            {
+                var child = FileNode.Create(name, new NodeMetadataSnapshot(name != node.Name, 0, default));
+                child.LinkTo(parent);
+                parent = child;
+            }
+            Assert.Equal(matches, pattern.Matches(parent));
+            Assert.Equal(node.FullName, parent.FullName);
+            Assert.Equal(node.ParentName, parent.ParentName);
+            Assert.Equal(0, NodePath.Compare(node, parent));
+            Assert.Equal(0, NodePath.ByFolderThenName.Compare(node, parent));
+            Assert.True(new NodeFilter(node.Folder).Matches(parent));
         }
 
         [Fact]

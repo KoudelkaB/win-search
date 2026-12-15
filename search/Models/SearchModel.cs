@@ -820,14 +820,10 @@ namespace search.Models
                             }
                             liveWindowFilter = filter;
                             liveWindowSort = sort;
-                            var items = liveWindow.VisibleSnapshot();
-                            publishedRows = items.Length;
-                            var identical = items.Length == Items.Count;
-                            for (var i = 0; identical && i < items.Length; i++)
-                                identical = ReferenceEquals(items[i], Items[i]);
-
-                            if (!identical)
+                            publishedRows = liveWindow.VisibleCount;
+                            if (!liveWindow.VisibleEquals(Items))
                             {
+                                var items = liveWindow.VisibleSnapshot();
                                 //A Reset on a 100k ObservableCollection makes WPF's existing
                                 //ListCollectionView reconcile the entire old source even when a
                                 //new filter has only a few hundred rows. Retire that large view
@@ -1230,7 +1226,9 @@ namespace search.Models
                     bool Include(INode node) => files.TryGetValue(node, out var current)
                         && ReferenceEquals(current, node) && nf.Matches(node);
                     liveWindow.ApplySmallBatch(changed, Include, compare, operations);
-                    if (operations.Count > 0)
+                    // Several timestamps can change without altering final row
+                    // order. Do not remove and reinsert those rows in Avalonia.
+                    if (operations.Count > 0 && !liveWindow.VisibleEquals(Items))
                     {
                         ExchangeItems(() =>
                             LiveResultWindow<INode>.ApplyOperations(Items, operations));
@@ -1251,7 +1249,7 @@ namespace search.Models
                     health?.GridMutationCompleted("window-incremental", changed.Length, Items.Count,
                         dispatcherWaitMs, applyWatch.ElapsedMilliseconds);
                 }
-            });
+            }, DispatcherPriority.Background);
         }
 
         readonly struct BatchUpdateOutcome
@@ -1395,7 +1393,7 @@ namespace search.Models
                         liveWindow.IsVisibleIncomplete);
                 }
                 finally { applyMs = applyWatch.ElapsedMilliseconds; }
-            });
+            }, DispatcherPriority.Background);
             health?.GridMutationCompleted(gridMode, changed.Length, publishedRowCount,
                 dispatcherWaitMs, applyMs);
             return outcome;
@@ -3375,6 +3373,7 @@ namespace search.Models
         int modelDisposed;
         readonly object publishLock = new();     //Serializes finished-drive merges into files
         readonly object loadStatusLock = new();  //Guards the load burst bookkeeping below
+        readonly SemaphoreSlim constrainedRescan = new(1, 1);
         int scanningDrives;                      //Number of drives currently scanning
         long loadingNodes;                       //Nodes streamed in by running scans, not yet published to files
         Stopwatch loadWatch;                     //Duration of the load burst (first drive in => last drive out)
@@ -3482,10 +3481,16 @@ namespace search.Models
                 search.L.Format("StatusUnwatchedTooltip", roots, (int)UnwatchedRefreshAge.TotalMinutes));
         }
 
+        // A replacement needs room for a second index and its temporary buffers.
+        // Stagger local F12 scans if that could use half the GC budget (roughly
+        // 2.5 times the current heap) or cross the GC's high memory threshold.
+        internal static bool StaggerRescans(long heap, long budget, long load, long high)
+            => heap > 0 && (budget > 0 && heap >= budget / 5
+                || high > 0 && high - load <= heap + heap / 2);
+
         /// <summary>
-        /// Refresh the files of one drive (root form "C:\"). Concurrent requests for the same
-        /// drive are coalesced into a single scan; different drives scan independently, so a
-        /// slow or hung drive (dead network mapping, SSHFS walk) only ever costs itself.
+        /// Refresh one drive. Concurrent requests for it coalesce into a single
+        /// scan. Network drives always remain independent of other drives.
         /// </summary>
         Task InitFromNTFS(string root, DriveScanReason reason)
         {
@@ -3522,6 +3527,7 @@ namespace search.Models
                         var timingNodes = 0;
                         var liveMutationWatermark = long.MaxValue;
                         var frnMutationWatermark = long.MaxValue;
+                        var holdsRescanSlot = false;
                         long sourceMs = 0, indexMs = 0, publishMs = 0, gridMs = 0;
                         try
                         {
@@ -3562,6 +3568,19 @@ namespace search.Models
                             {
                                 CancelDriveRetry(root);
                                 unavailableDrives.TryRemove(key, out _);
+                                if (requested.Reasons.ContainsKey(DriveScanReason.ManualRefresh)
+                                    && files.ContainsKey(root) && drive.DriveType == DriveType.Fixed)
+                                {
+                                    var gc = GC.GetGCMemoryInfo();
+                                    if (StaggerRescans(GC.GetTotalMemory(false), gc.TotalAvailableMemoryBytes,
+                                        gc.MemoryLoadBytes, gc.HighMemoryLoadThresholdBytes))
+                                    {
+                                        // Wait before taking the mutation watermark. Bound
+                                        // the wait even if a local device stops responding.
+                                        holdsRescanSlot = await constrainedRescan.WaitAsync(
+                                            TimeSpan.FromSeconds(15), scanToken);
+                                    }
+                                }
                                 var phase = Stopwatch.StartNew();
                                 //Pair both live overlays with the instant before the disk
                                 //snapshot starts. Any later create/rename/delete/metadata
@@ -3658,6 +3677,7 @@ namespace search.Models
                         }
                         finally
                         {
+                            if (holdsRescanSlot) constrainedRescan.Release();
                             Interlocked.Add(ref loadingNodes, -streamed); //Not published => not counted by files
                             files.EndSnapshot(root); //No-op after a publication; releases a skipped/failed scan
                             scanStartedAt.TryRemove(root, out _);
@@ -3890,8 +3910,11 @@ namespace search.Models
                     EndBulkFilesMutation();
                 }
             }
-            exes = files.Values.AsParallel()
-                .Where(n => !n.IsDirectory && NodePath.LeafEndsWith(n, ".exe")).ToArray();
+            // Only Windows resolves installed programs from the file index.
+            // Linux uses PATH. Avoid a concurrent full scan of all drives for
+            // every single drive publication, especially during F12.
+            if (OperatingSystem.IsWindows())
+                exes = files.FilterSnapshot(n => !n.IsDirectory && NodePath.LeafEndsWith(n, ".exe"), null).ToArray();
             Apps.RefreshInstalledApplications();
             LoadStatusTooltip = OriginsInfo(origins).Trim();
             return true;

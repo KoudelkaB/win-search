@@ -337,14 +337,12 @@ namespace search.Models.LinuxService
             var buffer = new MemoryStream(entries.Count * 64);
             using var w = new BinaryWriter(buffer, Encoding.UTF8, leaveOpen: true);
             var path = folder?.FullName ?? "";
-            var prefix = folder == null ? null : ServiceProtocol.PrefixOf(path);
             w.Write(path);
             w.Write(entries.Count);
             foreach (var node in entries)
             {
-                var name = node.FullName;
                 ServiceMetadata metadata;
-                if (prefix == null && LinuxDirectoryReader.StatPath(root, out _) is { } rootStat)
+                if (folder == null && LinuxDirectoryReader.StatPath(root, out _) is { } rootStat)
                 {
                     //The root node comes from the managed DirectoryInfo: describe it for the client too
                     var snapshot = rootStat.ToSnapshot(user, utc: true);
@@ -356,9 +354,9 @@ namespace search.Models.LinuxService
                     if (time.Kind == DateTimeKind.Local) time = time.ToUniversalTime();
                     metadata = new ServiceMetadata(node.Attributes, node.Size, time.Ticks, node.IsDirectory ? node.Count : 0);
                 }
-                if (prefix == null) w.Write(name); //The root: its whole path
-                else if (name.StartsWith(prefix, StringComparison.Ordinal)) ServiceProtocol.WriteString(w, name.AsSpan(prefix.Length));
-                else throw new InvalidDataException($"{name} listed in {prefix}");
+                if (folder == null) w.Write(node.FullName);
+                else if (ReferenceEquals(node.PathParent, folder)) w.Write(node.Name);
+                else throw new InvalidDataException($"{node.FullName} listed in {path}");
                 ServiceProtocol.WriteMetadata(w, metadata);
             }
             w.Flush();

@@ -144,7 +144,7 @@ namespace search.Models
         /// </summary>
         public static string Materialize(INode n)
         {
-            if (n.PathParent == null) return n.FullName;
+            if (n.PathParent == null || n is FileNode) return n.FullName;
 
             var names = new List<string>(8);
             var m = n;
@@ -476,7 +476,8 @@ namespace search.Models
                 {
                     var p = node.PathParent;
                     if (p.PathParent == null) return ForString(p.FullName);
-                    if (budget <= 1) return ForString(p.Name); // Cycle guard: same cut as Materialize
+                    // Walked paths are acyclic and may exceed the MFT cycle guard.
+                    if (budget <= 1) return ForString(p is FileNode ? p.FullName : p.Name);
                     return new Cursor(p, budget - 1);
                 }
                 var sep = s.LastIndexOf(PathText.Sep, end - 1);

@@ -45,6 +45,19 @@ namespace search.Tests
                 var nodes = Walk(root, nativeListing);
 
                 Assert.Equal(5, nodes.Count); //The walked folder itself is a node, like a drive root
+                Assert.Null(nodes[root].PathParent);
+                Assert.Same(nodes[root], nodes[docs].PathParent);
+                Assert.Same(nodes[docs], nodes[sub].PathParent);
+                Assert.Same(nodes[sub], nodes[Path.Combine(sub, "b.txt")].PathParent);
+                var index = DriveNodeIndex.PrepareDrive(nodes.Values, cancellationToken: TestContext.Current.CancellationToken);
+                foreach (var (path, node) in nodes)
+                {
+                    Assert.True(index.Base.TryGetValue(path, out var found));
+                    Assert.Same(node, found);
+                    Assert.Equal(NodePath.KeyHashCode(path), NodePath.KeyHashCode(node));
+                    Assert.Equal(Path.GetDirectoryName(path), node.Folder);
+                    Assert.Equal(Path.GetFileName(path), node.Name);
+                }
                 Assert.Equal(4U, nodes[root].Count); //Docs + a.txt + Sub + b.txt
                 Assert.Equal(3U, nodes[docs].Count); //a.txt + Sub + b.txt
                 Assert.Equal(1U, nodes[sub].Count);
@@ -58,6 +71,26 @@ namespace search.Tests
             {
                 Directory.Delete(root, true);
             }
+        }
+
+        [Fact]
+        public void DeepWalkKeepsTheWholePathBeyondTheMftCycleGuard()
+        {
+            var root = OperatingSystem.IsWindows() ? @"Q:\" : "/";
+            var directory = new NodeMetadataSnapshot(true, 0, default);
+            var parent = FileNode.Create(root, directory);
+            var path = root;
+            for (var i = 0; i < 300; i++)
+            {
+                var child = FileNode.Create("sub", directory);
+                child.LinkTo(parent);
+                parent = child;
+                path = Path.Join(path, "sub");
+            }
+            Assert.Equal(path, parent.FullName);
+            Assert.True(NodePath.KeyEquals(parent, path));
+            Assert.Equal(NodePath.KeyHashCode(path), NodePath.KeyHashCode(parent));
+            Assert.True(new NodeFilter("sub/sub//".Replace('/', Path.DirectorySeparatorChar)).Matches(parent));
         }
 
         [DllImport("libc", SetLastError = true)]

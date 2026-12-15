@@ -477,7 +477,46 @@ namespace search.Models
     /// </summary>
     class FileNode : INode
     {
+        // Walks link each entry once before publication. Only the walk root and
+        // standalone nodes (watcher, archive, shell) store a complete path.
         protected string path;
+        FileNode parent;
+        int pathHash;
+        int pathLength;
+
+        internal void LinkTo(FileNode directory)
+        {
+            path = Path.GetFileName(path);
+            parent = directory;
+            pathHash = NodePath.ComputeChildPathHash(directory, path);
+            pathLength = directory.PathLength + path.Length
+                + (directory.path.EndsWith(PathText.Sep) ? 0 : 1);
+        }
+
+        internal override bool TryGetPathHash(out int hash)
+        {
+            hash = pathHash;
+            return parent != null;
+        }
+
+        internal int PathLength => parent == null ? path.Length : pathLength;
+
+        // Fill backwards so even a deep path needs only its final string, or
+        // the caller's scratch space when a filter spans multiple components.
+        internal void CopyPathTo(Span<char> destination)
+        {
+            var node = this;
+            while (node.parent != null)
+            {
+                node.path.AsSpan().CopyTo(destination[^node.path.Length..]);
+                node = node.parent;
+                var end = node.PathLength;
+                if (!node.path.EndsWith(PathText.Sep)) destination[end] = PathText.Sep;
+                destination = destination[..end];
+            }
+            node.path.AsSpan().CopyTo(destination);
+        }
+
         public FileNode() { }
 
         public FileNode(string path)
@@ -554,12 +593,17 @@ namespace search.Models
 
         override public bool Exists { get; } = true; //ZipNodes and enumerated entries exist
         override public FileAttributes Attributes { get; protected set; } = 0;
-        override public string Name => Path.GetFileName(path);
-        internal override ReadOnlySpan<char> NameSpan => Path.GetFileName(path.AsSpan());
-        internal override ReadOnlySpan<char> ParentNameSpan => Path.GetFileName(Path.GetDirectoryName(path.AsSpan()));
+        public override INode PathParent => parent;
+        public override string Name => parent == null ? Path.GetFileName(path) : path;
+        public override string Folder => parent == null ? base.Folder : parent.FullName;
+        public override string ParentName => parent == null ? base.ParentName : parent.Name;
+        internal override ReadOnlySpan<char> NameSpan => parent == null ? Path.GetFileName(path.AsSpan()) : path;
+        internal override ReadOnlySpan<char> ParentNameSpan => parent == null
+            ? Path.GetFileName(Path.GetDirectoryName(path.AsSpan())) : parent.NameSpan;
         override public ulong Size { get; protected set; }
 
-        override public string FullName => path;
+        public override string FullName => parent == null ? path
+            : string.Create(pathLength, this, static (buffer, node) => node.CopyPathTo(buffer));
 
         override public DateTime LastChangeTime { get; protected set; }
     }

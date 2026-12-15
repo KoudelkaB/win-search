@@ -21,7 +21,7 @@ namespace search.Models
         readonly int reserveLimit;
         readonly int reserveLowWatermark;
         List<T> known = new();
-        HashSet<T> knownIdentities = new(ReferenceEqualityComparer.Instance);
+        readonly HashSet<T> knownIdentities = new(ReferenceEqualityComparer.Instance);
         bool hasUnknownTail;
 
         public LiveResultWindow(int visibleLimit, int reserveLimit, int reserveLowWatermark)
@@ -51,8 +51,25 @@ namespace search.Models
             if (sortedPrefix.Count > Capacity)
                 sortedPrefix.RemoveRange(Capacity, sortedPrefix.Count - Capacity);
             known = sortedPrefix;
-            knownIdentities = new HashSet<T>(known, ReferenceEqualityComparer.Instance);
+            RebuildIdentities();
             hasUnknownTail = unknownTail;
+        }
+
+        void RebuildIdentities()
+        {
+            // Reuse the 104k-entry backing arrays across publications and
+            // watcher batches. Clear releases the preceding scan's identities.
+            knownIdentities.Clear();
+            knownIdentities.EnsureCapacity(known.Count);
+            knownIdentities.UnionWith(known);
+        }
+
+        public bool VisibleEquals(IList<T> visible)
+        {
+            if (visible.Count != VisibleCount) return false;
+            for (var i = 0; i < visible.Count; i++)
+                if (!ReferenceEquals(visible[i], known[i])) return false;
+            return true;
         }
 
         /// <summary>Current visible prefix; used only while already on the UI dispatcher.</summary>
@@ -83,7 +100,7 @@ namespace search.Models
             //not change, so the caller only has to repaint a realized row.
             if (oldIndex >= 0 && include
                 && (oldIndex == 0 || compare(known[oldIndex - 1], item) <= 0)
-                && (oldIndex == known.Count - 1 || compare(item, known[oldIndex + 1]) <= 0))
+                && (oldIndex == known.Count - 1 ? !hasUnknownTail : compare(item, known[oldIndex + 1]) <= 0))
                 return;
             if (oldIndex >= 0)
             {
@@ -147,6 +164,13 @@ namespace search.Models
             if (compare == null) throw new ArgumentNullException(nameof(compare));
             if (operations == null) throw new ArgumentNullException(nameof(operations));
 
+            // A single metadata change can use the neighbour check in Apply.
+            if (changed.Count == 1)
+            {
+                if (changed[0] is { } item) Apply(item, include(item), compare, operations);
+                return;
+            }
+
             var unique = new HashSet<T>(ReferenceEqualityComparer.Instance);
             var candidates = new List<T>(changed.Count);
             foreach (var item in changed)
@@ -198,15 +222,25 @@ namespace search.Models
 
             var totalKnown = kept.Count + candidates.Count;
             known = MergePrefix(kept, candidates, compare, Capacity);
-            knownIdentities = new HashSet<T>(known, ReferenceEqualityComparer.Instance);
+            RebuildIdentities();
             if (totalKnown > Capacity) hasUnknownTail = true;
             return VisibleSnapshot();
         }
 
         public static void ApplyOperations(IList<T> visible, IReadOnlyList<Operation> operations)
         {
-            foreach (var operation in operations)
+            for (var i = 0; i < operations.Count; i++)
             {
+                var operation = operations[i];
+                // Moving a visible row temporarily promotes the first reserve
+                // row, then immediately evicts it. The grid need not see it.
+                if (operation.Kind == OperationKind.Insert && i + 1 < operations.Count
+                    && operations[i + 1].Kind == OperationKind.RemoveAt
+                    && operations[i + 1].Index == operation.Index)
+                {
+                    i++;
+                    continue;
+                }
                 if (operation.Kind == OperationKind.RemoveAt) visible.RemoveAt(operation.Index);
                 else visible.Insert(operation.Index, operation.Item);
             }

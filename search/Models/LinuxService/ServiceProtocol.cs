@@ -85,34 +85,6 @@ namespace search.Models.LinuxService
             message.Buffer.Dispose();
         }
 
-        /// <summary>What a folder's item path starts with, as the walk forms it</summary>
-        public static string PrefixOf(string folder) => folder.EndsWith('/') ? folder : folder + "/";
-
-        /// <summary>A string as BinaryWriter.Write(string) writes it - from a part of another</summary>
-        public static void WriteString(BinaryWriter w, ReadOnlySpan<char> text)
-        {
-            w.Write7BitEncodedInt(Encoding.UTF8.GetByteCount(text));
-            w.Write(text);
-        }
-
-        /// <summary>
-        /// A string BinaryWriter.Write(string) wrote, read from the payload after a prefix -
-        /// without a string of its own on the way (millions in a walk)
-        /// </summary>
-        public static string ReadString(BinaryReader r, byte[] payload, string prefix)
-        {
-            var length = r.Read7BitEncodedInt();
-            var at = (int)r.BaseStream.Position;
-            if (length < 0 || length > payload.Length - at) throw new EndOfStreamException();
-            r.BaseStream.Position = at + length;
-            var count = Encoding.UTF8.GetCharCount(payload.AsSpan(at, length));
-            return string.Create(prefix.Length + count, (prefix, payload, at, length), static (chars, s) =>
-            {
-                s.prefix.AsSpan().CopyTo(chars);
-                Encoding.UTF8.GetChars(s.payload.AsSpan(s.at, s.length), chars[s.prefix.Length..]);
-            });
-        }
-
         public static BinaryReader Open(byte[] payload, out byte type)
         {
             var reader = new BinaryReader(new MemoryStream(payload, writable: false), Encoding.UTF8);

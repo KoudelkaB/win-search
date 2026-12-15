@@ -649,12 +649,17 @@ namespace search.Tests
             Assert.NotNull(served);
             Assert.Equal(ServiceStatus.AllFiles, LinuxServiceClient.Status);
             var expected = own.ToDictionary(n => n.FullName);
+            var actual = served.ToDictionary(n => n.FullName);
             Assert.Equal(expected.Keys.OrderBy(k => k), served.Select(n => n.FullName).OrderBy(k => k));
             foreach (var node in served)
             {
                 var mine = expected[node.FullName];
                 Assert.Equal((mine.Attributes, mine.Size, mine.Count, mine.LastChangeTime),
                     (node.Attributes, node.Size, node.Count, node.LastChangeTime));
+                if (node.FullName == service.Folder) Assert.Null(node.PathParent);
+                else Assert.Same(actual[Path.GetDirectoryName(node.FullName)], node.PathParent);
+                Assert.True(NodePath.KeyEquals(mine, node));
+                Assert.Equal(NodePath.KeyHashCode(node.FullName), NodePath.KeyHashCode(node));
             }
         }
 
@@ -675,6 +680,8 @@ namespace search.Tests
 
             Assert.NotNull(served);
             Assert.Equal(own.Count, served.Count);
+            var parent = served.Single(n => n.FullName == big);
+            Assert.Equal(8501, served.Count(n => ReferenceEquals(n.PathParent, parent)));
             foreach (var node in served)
                 Assert.Equal((own[node.FullName].Size, own[node.FullName].Count), (node.Size, node.Count));
             Assert.Equal(9005U, own[service.Folder].Count); //9000 files, big, inner, after, x - and the test service's socket

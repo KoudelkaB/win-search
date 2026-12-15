@@ -104,11 +104,14 @@ namespace search.Models
 
             public bool TryGetValue(object key, out INode node)
             {
-                if (key == null || slots.Length == 0)
-                {
-                    node = null;
-                    return false;
-                }
+                var index = IndexOf(key);
+                node = index >= 0 ? NodeAt(index) : null;
+                return index >= 0;
+            }
+
+            internal int IndexOf(object key)
+            {
+                if (key == null || slots.Length == 0) return -1;
                 var hash = Hash(key);
                 var fingerprint = Fingerprint(hash);
                 var mask = slots.Length - 1;
@@ -117,22 +120,13 @@ namespace search.Models
                 for (var probe = 0; probe < slots.Length; probe++)
                 {
                     var stored = slots[at];
-                    if (stored == 0)
-                    {
-                        node = null;
-                        return false;
-                    }
-                    var candidate = NodeAt(stored - 1);
+                    if (stored == 0) return -1;
                     if (fingerprints[at] == fingerprint
-                        && NodePath.KeyEquals(candidate, key))
-                    {
-                        node = candidate;
-                        return true;
-                    }
+                        && NodePath.KeyEquals(NodeAt(stored - 1), key))
+                        return stored - 1;
                     at = (at + step) & mask;
                 }
-                node = null;
-                return false;
+                return -1;
             }
 
             public bool Contains(object key) => TryGetValue(key, out _);
@@ -226,6 +220,21 @@ namespace search.Models
 
             public int Count => Volatile.Read(ref count);
             public bool IsUnused => count == 0 && Base.Count == 0 && Delta.IsEmpty;
+
+            // Only valid for a dense base (one slot per path). Capture once
+            // before a parallel filter or copy, just like the delta itself.
+            public List<int> ShadowedIndices(KeyValuePair<object, DeltaEntry>[] delta, Func<bool> isCanceled)
+            {
+                var indices = new List<int>(delta.Length);
+                for (var i = 0; i < delta.Length; i++)
+                {
+                    if ((i & 0x0FFF) == 0 && isCanceled()) return null;
+                    var index = Base.IndexOf(delta[i].Key);
+                    if (index >= 0) indices.Add(index);
+                }
+                indices.Sort();
+                return indices;
+            }
 
             public void EndSnapshot()
             {
@@ -644,19 +653,38 @@ namespace search.Models
             foreach (var shard in snapshot)
             {
                 var delta = shard.Delta.ToArray();
-                HashSet<object> shadowed = null;
-                if (delta.Length != 0)
+                // Look up the few changed paths, then copy whole runs of the
+                // immutable array. A single watcher edit used to require a hash
+                // set probe on every file on every drive during a refresh.
+                if (shard.DenseNodes is INode[] array)
                 {
-                    shadowed = new HashSet<object>(NodePath.KeyComparer);
-                    foreach (var pair in delta) shadowed.Add(pair.Key);
+                    ReadOnlySpan<INode> nodes = array;
+                    var skip = shard.ShadowedIndices(delta, isCanceled);
+                    if (skip == null) return null;
+                    var start = 0;
+                    for (var i = 0; i <= skip.Count; i++)
+                    {
+                        var end = i == skip.Count ? array.Length : skip[i];
+                        while (start < end)
+                        {
+                            if (isCanceled()) return null;
+                            var length = Math.Min(end - start, 65536);
+                            result.AddRange(nodes.Slice(start, length));
+                            start += length;
+                        }
+                        start = end + 1;
+                    }
                 }
-
-                IEnumerable<INode> source = shard.DenseNodes is { } denseNodes
-                    ? denseNodes : shard.Base;
-                foreach (var node in source)
+                else
                 {
-                    if ((++seen & 0x0FFF) == 0 && isCanceled()) return null;
-                    if (shadowed?.Contains(node) != true) result.Add(node);
+                    // Duplicate textual paths disable the dense representation.
+                    var shadowed = delta.Select(pair => pair.Key).ToHashSet(NodePath.KeyComparer);
+                    IEnumerable<INode> source = shard.DenseNodes is { } denseNodes ? denseNodes : shard.Base;
+                    foreach (var node in source)
+                    {
+                        if ((++seen & 0x0FFF) == 0 && isCanceled()) return null;
+                        if (shadowed.Count == 0 || !shadowed.Contains(node)) result.Add(node);
+                    }
                 }
                 foreach (var pair in delta)
                 {
@@ -681,16 +709,11 @@ namespace search.Models
             isCanceled ??= static () => false;
             var snapshot = shards;
             var result = new List<INode>();
+            var matches = new List<List<INode>>();
+            var wholeRanges = new List<ReadOnlyMemory<INode>>();
             foreach (var shard in snapshot)
             {
                 var delta = shard.Delta.ToArray();
-                HashSet<object> shadowed = null;
-                if (delta.Length != 0)
-                {
-                    shadowed = new HashSet<object>(NodePath.KeyComparer);
-                    foreach (var pair in delta) shadowed.Add(pair.Key);
-                }
-
                 var dense = shard.DenseNodes;
                 //A shard can carry an EMPTY dense array with live deltas: BeginSnapshot
                 //marks a drive whose first scan is still reading the disk, and ReplaceDrive
@@ -699,15 +722,18 @@ namespace search.Models
                 //partitioned - the delta pass below still runs for both.
                 if (dense == null)
                 {
+                    var shadowed = delta.Select(pair => pair.Key).ToHashSet(NodePath.KeyComparer);
                     var seen = 0;
                     foreach (var node in shard.Base)
                     {
                         if ((++seen & 0x0FFF) == 0 && isCanceled()) return null;
-                        if (match(node) && shadowed?.Contains(node) != true) result.Add(node);
+                        if (match(node) && !shadowed.Contains(node)) result.Add(node);
                     }
                 }
                 else if (dense.Count != 0)
                 {
+                    var skip = shard.ShadowedIndices(delta, isCanceled);
+                    if (skip == null) return null;
                     var canceled = false;
                     System.Threading.Tasks.Parallel.ForEach(
                         System.Collections.Concurrent.Partitioner.Create(0, dense.Count, 16384),
@@ -721,22 +747,64 @@ namespace search.Models
                                 state.Stop();
                                 return local;
                             }
-                            for (var i = range.Item1; i < range.Item2; i++)
+                            // One binary search per range. Even a match-all
+                            // filter never hashes millions of unchanged paths.
+                            var at = skip.BinarySearch(range.Item1);
+                            if (at < 0) at = ~at;
+                            var next = at < skip.Count ? skip[at] : int.MaxValue;
+                            var start = range.Item1;
+                            // Entire runs often match a recursive directory filter.
+                            // Borrow those immutable slices until the final copy.
+                            if (next >= range.Item2 && dense is INode[] array)
                             {
+                                while (start < range.Item2 && match(array[start])) start++;
+                                ReadOnlyMemory<INode> run = array;
+                                run = run.Slice(range.Item1, start - range.Item1);
+                                if (start == range.Item2)
+                                {
+                                    lock (wholeRanges) wholeRanges.Add(run);
+                                    return local;
+                                }
+                                if (!run.IsEmpty) local.AddRange(run.Span);
+                                start++; // First non-match already tested
+                            }
+                            for (var i = start; i < range.Item2; i++)
+                            {
+                                if (i == next)
+                                {
+                                    next = ++at < skip.Count ? skip[at] : int.MaxValue;
+                                    continue;
+                                }
                                 var node = dense[i];
-                                //The match first: asking the shadow set hashes the node's
-                                //whole path, which only the few matching nodes need
-                                if (match(node) && shadowed?.Contains(node) != true) local.Add(node);
+                                if (match(node)) local.Add(node);
                             }
                             return local;
                         },
-                        local => { lock (result) result.AddRange(local); });
+                        local =>
+                        {
+                            if (local.Count != 0) lock (matches) matches.Add(local);
+                        });
                     if (canceled) return null;
                 }
                 foreach (var pair in delta)
                     if (pair.Value.Node is { } added && match(added)) result.Add(added);
             }
-            return isCanceled() ? null : result;
+            // A broad filter can match millions of entries. Size its final
+            // buffer once instead of doubling it as each worker finishes.
+            if (isCanceled()) return null;
+            if (matches.Count == 1 && result.Count == 0 && wholeRanges.Count == 0) return matches[0];
+            result.EnsureCapacity(result.Count + matches.Sum(part => part.Count) + wholeRanges.Sum(run => run.Length));
+            foreach (var run in wholeRanges)
+            {
+                if (isCanceled()) return null;
+                result.AddRange(run.Span);
+            }
+            foreach (var part in matches)
+            {
+                if (isCanceled()) return null;
+                result.AddRange(part);
+            }
+            return result;
         }
 
         public IEnumerator<KeyValuePair<object, INode>> GetEnumerator()

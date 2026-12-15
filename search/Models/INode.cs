@@ -39,7 +39,7 @@ namespace search.Models
         /// <summary>
         /// Non-null => this node's path is PathParent's path + '\' + Name (a component
         /// chain that never stores the full path). Null => the node is path-terminal and
-        /// FullName is its stored path (FileNode, ZipNode, MFT root and orphans).
+        /// FullName is its stored path (walk root, watcher entry, ZipNode, MFT root and orphans).
         /// NodePath keys, compares and filters nodes through this decomposition.
         /// </summary>
         public virtual INode PathParent => null;

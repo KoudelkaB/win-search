@@ -102,6 +102,52 @@ namespace search.Tests
         }
 
         [Fact]
+        public void DenseScanCopiesRunsBetweenChangedEntriesAndKeepsLiveReplacements()
+        {
+            var root = OperatingSystem.IsWindows() ? @"Q:\" : "/";
+            var parent = FileNode.Create(root, new NodeMetadataSnapshot(true, 0, default));
+            var state = new NodeMetadataSnapshot(false, 10, default);
+            var nodes = Enumerable.Range(0, 100).Select(i =>
+            {
+                var file = FileNode.Create($"file-{i}", state);
+                file.LinkTo(parent);
+                return file;
+            }).ToArray();
+            var index = new DriveNodeIndex();
+            index.ReplaceDrive(root, DriveNodeIndex.PrepareDrive(nodes, cancellationToken: TestContext.Current.CancellationToken));
+            Assert.True(index.TryRemove(nodes[^1], out _));
+            Assert.True(index.TryRemove(nodes[0].FullName, out _));
+            Assert.True(index.TryRemove(nodes[50], out _));
+            var replacement = FileNode.Create(nodes[49].FullName, state);
+            var added = FileNode.Create(Path.Join(root, "new"), state);
+            index[replacement.FullName] = replacement;
+            index[added.FullName] = added;
+            var expected = nodes[1..49].Concat(nodes[51..^1]).Append(replacement).Append(added).ToHashSet<INode>();
+            var copy = index.CopySnapshot(() => false);
+            Assert.Equal(expected.Count, copy.Count);
+            Assert.True(expected.SetEquals(copy));
+            Assert.True(expected.SetEquals(index.FilterSnapshot(_ => true, null)));
+            Assert.Null(index.CopySnapshot(() => true));
+        }
+
+        [Fact]
+        public void WideFilterCombinesCompletePartialAndShadowedRanges()
+        {
+            const int block = 16384;
+            var root = OperatingSystem.IsWindows() ? @"Q:\" : "/";
+            var nodes = Enumerable.Range(0, 3 * block + 5)
+                .Select(i => new TestNode(Path.Join(root, $"file-{i}"))).ToArray();
+            var index = new DriveNodeIndex();
+            index.ReplaceDrive(root, DriveNodeIndex.PrepareDrive(nodes, cancellationToken: TestContext.Current.CancellationToken));
+            Assert.True(index.TryRemove(nodes[block], out _));
+            Assert.True(index.TryRemove(nodes[2 * block - 1], out _));
+            var matches = index.FilterSnapshot(n => !ReferenceEquals(n, nodes[2 * block + 8]), null);
+            Assert.Equal(nodes.Length - 3, matches.Count);
+            Assert.True(matches.ToHashSet().SetEquals(nodes.Except(new[]
+                { nodes[block], nodes[2 * block - 1], nodes[2 * block + 8] })));
+        }
+
+        [Fact]
         public void CopySnapshotMergesBaseReplacementsRemovalsAndAdditions()
         {
             Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);

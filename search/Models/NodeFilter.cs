@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Buffers;
 using System.Text.RegularExpressions;
 using System.Linq;
 using System.IO;
@@ -75,6 +76,23 @@ namespace search.Models
                     }
                 }
                 return false;
+            }
+
+            public bool MatchesWalkedPath(FileNode node, bool endInLastComponent)
+            {
+                var length = node.PathLength;
+                char[] rented = null;
+                Span<char> path = length <= 512 ? stackalloc char[length]
+                    : (rented = ArrayPool<char>.Shared.Rent(length)).AsSpan(0, length);
+                try
+                {
+                    node.CopyPathTo(path);
+                    return MatchesPathText(path, endInLastComponent);
+                }
+                finally
+                {
+                    if (rented != null) ArrayPool<char>.Shared.Return(rented);
+                }
             }
 
             public override string ToString() => pattern;
@@ -222,6 +240,10 @@ namespace search.Models
                     }
                     //A '\'-crossing pattern ends in the parent's own name: ":C:\Work\" = items
                     //directly inside C:\Work, C:\Working, ... - not in their subfolders
+                    else if (n.PathParent is FileNode { PathParent: not null } walked)
+                    {
+                        if (!p.MatchesWalkedPath(walked, true)) return false;
+                    }
                     else
                     {
                         if (parentPath.IsEmpty) parentPath = n.PathParent is { } parent
@@ -234,8 +256,10 @@ namespace search.Models
             for (var i = 0; i < inParentsName.Count; i++)
             {
                 var p = inParentsName[i];
-                if (p.ComponentMatch ? !MatchesPath(p, n) : !p.MatchesPathText(fullPath ??= n.FullName, false))
-                    return false;
+                var matches = p.ComponentMatch ? MatchesPath(p, n)
+                    : n is FileNode { PathParent: not null } walked ? p.MatchesWalkedPath(walked, false)
+                    : p.MatchesPathText(fullPath ??= n.FullName, false);
+                if (!matches) return false;
             }
 
             if (dirs.Count == 0) return true;
@@ -286,7 +310,9 @@ namespace search.Models
         /// </summary>
         static bool HasParent(INode n, DirCriterion d)
         {
-            if (n.PathParent != null) return NodePath.HasParent(n, d.Node);
+            if (n.PathParent != null)
+                return d.Node != null ? NodePath.HasParent(n, d.Node)
+                    : NodePath.KeyEquals(n.PathParent, PathText.TrimEndSeparators(d.Path));
             var parentDir = Path.GetDirectoryName(n.FullName.AsSpan());
             if (parentDir.IsEmpty) return false;
             if (OperatingSystem.IsWindows()) parentDir = parentDir.TrimEnd(PathText.Sep);
