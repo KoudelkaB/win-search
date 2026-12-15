@@ -69,6 +69,31 @@ namespace search.Tests
             Assert.Equal(0U, directory.Count);
         }
 
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void WalkedSiblingsSharePrefixLengthAndKeepTheirOwnMetadata(bool trailingSeparator)
+        {
+            var rootPath = Path.Combine(Path.GetTempPath(), "walk");
+            if (trailingSeparator) rootPath += Path.DirectorySeparatorChar;
+            var root = FileNode.Create(rootPath, new NodeMetadataSnapshot(true, 0, default));
+            var parent = FileNode.Create("čísla", new NodeMetadataSnapshot(true, 0, default));
+            parent.LinkTo(root);
+            var time = new DateTime(638001234567891237, DateTimeKind.Local);
+            var snapshot = new NodeMetadataSnapshot(FileAttributes.ReadOnly, ulong.MaxValue, time);
+            foreach (var name in new[] { "a", "výsledky-📊.txt", new string('x', 240) })
+            {
+                var file = FileNode.Create(name, snapshot);
+                file.LinkTo(parent);
+                var path = Path.Combine(rootPath, parent.Name, name);
+                Assert.True(file.Exists);
+                Assert.Equal(snapshot, NodeMetadataSnapshot.From(file));
+                Assert.Equal(path.Length, file.PathLength);
+                Assert.Equal(path, file.FullName);
+                Assert.Equal(NodePath.KeyHashCode(path), NodePath.KeyHashCode(file));
+            }
+        }
+
         [Fact]
         public void PermanentlyDeletingGitRepositoryClearsReadOnlyObjects()
         {

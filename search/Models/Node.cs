@@ -481,25 +481,32 @@ namespace search.Models
         // standalone nodes (watcher, archive, shell) store a complete path.
         protected string path;
         FileNode parent;
-        int pathHash;
-        int pathLength;
+        // Only linked nodes have a cached hash. A standalone stat can use the
+        // same slot for failure without reserving any hash value in the index.
+        const int Missing = -1;
+        int pathHashOrMissing;
 
         internal void LinkTo(FileNode directory)
         {
             path = Path.GetFileName(path);
             parent = directory;
-            pathHash = NodePath.ComputeChildPathHash(directory, path);
-            pathLength = directory.PathLength + path.Length
-                + (directory.path.EndsWith(PathText.Sep) ? 0 : 1);
+            pathHashOrMissing = NodePath.ComputeChildPathHash(directory, path);
+            if (this is DirectoryFileNode folder)
+                folder.LinkedPrefixLength = PathLength + 1;
         }
 
         internal override bool TryGetPathHash(out int hash)
         {
-            hash = pathHash;
+            hash = pathHashOrMissing;
             return parent != null;
         }
 
-        internal int PathLength => parent == null ? path.Length : pathLength;
+        // Siblings share the same prefix including the separator. A walk root
+        // may already end with one, e.g. "/" or "C:\".
+        int ChildPrefixLength => this is DirectoryFileNode { LinkedPrefixLength: > 0 } folder
+            ? folder.LinkedPrefixLength : PathLength + (path.EndsWith(PathText.Sep) ? 0 : 1);
+
+        internal int PathLength => parent == null ? path.Length : parent.ChildPrefixLength + path.Length;
 
         // Fill backwards so even a deep path needs only its final string, or
         // the caller's scratch space when a filter spans multiple components.
@@ -508,10 +515,10 @@ namespace search.Models
             var node = this;
             while (node.parent != null)
             {
-                node.path.AsSpan().CopyTo(destination[^node.path.Length..]);
+                var end = destination.Length - node.path.Length;
+                node.path.AsSpan().CopyTo(destination[end..]);
                 node = node.parent;
-                var end = node.PathLength;
-                if (!node.path.EndsWith(PathText.Sep)) destination[end] = PathText.Sep;
+                if (!node.path.EndsWith(PathText.Sep)) destination[--end] = PathText.Sep;
                 destination = destination[..end];
             }
             node.path.AsSpan().CopyTo(destination);
@@ -522,7 +529,7 @@ namespace search.Models
         public FileNode(string path)
         {
             this.path = path;
-            Exists = false; //Set only from a successful stat below
+            pathHashOrMissing = Missing;
             try
             {
                 FileSystemInfo fi = new FileInfo(path);
@@ -536,8 +543,11 @@ namespace search.Models
                     fi = new DirectoryInfo(path);
                     if (fi.Exists) Attributes |= FileAttributes.Directory;
                 }
-                Exists = fi.Exists;
-                if (Exists) Attributes = fi.Attributes;
+                if (fi.Exists)
+                {
+                    pathHashOrMissing = 0;
+                    Attributes = fi.Attributes;
+                }
                 LastChangeTime = fi.LastWriteTime;
             }
             catch { }
@@ -591,7 +601,7 @@ namespace search.Models
 
         public void AddSize(ulong size) => Size += size;
 
-        override public bool Exists { get; } = true; //ZipNodes and enumerated entries exist
+        public override bool Exists => parent != null || pathHashOrMissing != Missing;
         override public FileAttributes Attributes { get; protected set; } = 0;
         public override INode PathParent => parent;
         public override string Name => parent == null ? Path.GetFileName(path) : path;
@@ -603,17 +613,18 @@ namespace search.Models
         override public ulong Size { get; protected set; }
 
         public override string FullName => parent == null ? path
-            : string.Create(pathLength, this, static (buffer, node) => node.CopyPathTo(buffer));
+            : string.Create(PathLength, this, static (buffer, node) => node.CopyPathTo(buffer));
 
         override public DateTime LastChangeTime { get; protected set; }
     }
 
     /// <summary>
-    /// Path-backed directories carry one four-byte recursive counter. Path-backed files
-    /// retain INode's computed Count=1 and do not grow for the new grid column.
+    /// Only directories need a recursive counter and a shared child path prefix length.
     /// </summary>
     class DirectoryFileNode : FileNode
     {
+        internal int LinkedPrefixLength;
+
         internal DirectoryFileNode(string path, NodeMetadataSnapshot snapshot)
             : base(path, snapshot) { }
 
