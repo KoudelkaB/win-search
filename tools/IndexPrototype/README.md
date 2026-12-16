@@ -4,13 +4,14 @@ This .NET 11 console project benchmarks the application's NTFS reader (`--mft` a
 
 ## Reproduce
 
-Run from the repository root in Release mode. The two arguments set the number of directories and the number of timed query repetitions. Defaults are 200,000 and 7. Start with a small run if memory is tight. All modes build a temporary second index.
+Run from the repository root in Release mode. The two arguments set the number of directories and the number of timed query repetitions. Defaults are 200,000 and 7. Start with a small run if memory is tight. All modes except `--pages-live` build a temporary second index.
 
 ```sh
 dotnet run -c Release --project tools/IndexPrototype -- --mft 4000 3
 dotnet run -c Release --project tools/IndexPrototype -- --mft 200000 9
 dotnet run -c Release --project tools/IndexPrototype -- --mft-scattered 200000 9
 dotnet run -c Release --project tools/IndexPrototype -- --pages 4000 3
+DOTNET_PROCESSOR_COUNT=8 dotnet run -c Release --project tools/IndexPrototype -- --pages-live 200000 80
 dotnet run -c Release --project tools/IndexPrototype -- --pages 200000 7
 DOTNET_PROCESSOR_COUNT=8 dotnet run -c Release --project tools/IndexPrototype -- --pages 200000 7
 dotnet run -c Release --project tools/IndexPrototype -- 4000 3
@@ -54,6 +55,23 @@ The program list holds 200,000 executable paths in this corpus. The grid query h
 The two memory columns measure the extra live managed heap after full collection for one and two indexes, before any grid queries. The input is excluded. The process also needs space for temporary buffers, visible results and the runtime. Building the second index models the overlap of a reload. Each query reports median milliseconds and allocated MiB, alternating execution order. The current result stays alive during repeated refreshes. The filter timings include selecting the newest matching rows. The benchmark checks the whole published window against `FileNode` for order, paths, metadata, counts, hashes and lookup identity.
 
 Each page holds up to 1,024 entries. Directory objects and their aggregates are shared. Files keep metadata and a slice of a name buffer in the page. A retained file view keeps that page and its parents alive. The grid sorts integer IDs and obtains stable objects for its result window. The application tests in `search.tests/PackedRowsTests.cs` cover mutations, cancellation, mixed drives and retaining a selection across replacement.
+
+On Linux, pages with entirely ASCII file names use one byte per character. The regular `--pages` corpus includes non-ASCII names throughout, exercising the UTF-16 fallback. The `--pages-live` corpus keeps the same directory names and substitutes equal-length ASCII leaves. This measures the favorable case for storage. Actual savings depend on how often each page mixes the two.
+
+`--pages-live` builds one index, then repeatedly replaces one live file and verifies that the newest-first window contains its latest identity at the top. It reports managed memory after collection relative to the input corpus, and allocations per refresh across all threads. The first window warms up the buffers. The timed loop runs without forced collections and excludes filesystem notifications and UI rendering. For comparisons use the same machine and CPU count. In the Linux application the RAM indicator shows process RSS, which also includes resident runtime, UI and shared library pages.
+
+### Live refresh sample
+
+Linux x64, .NET 11, 8 reported CPUs, 200,000 folders (5,000,001 entries), 80 updates each. Both versions ran the same harness in separate processes, twice each. This mode links file rows after sealing pages as in the Linux service client. Times exclude input generation, transport and disk I/O.
+
+| Metric | d636532 | Compact ASCII pages and reusable sort buffers |
+|---|---:|---:|
+| Index, MiB | 418.8 | 320.1 |
+| With first result window, MiB | 469.8 | 375.0 |
+| With window after 80 updates, MiB | 469.8 | 375.0 |
+| Allocations per update, MiB | 5.96 | 1.28–1.29 |
+| Build, ms | 708–754 | 589–599 |
+| Median refresh, ms | 16.0–16.4 | 15.1–15.8 |
 
 ### Linux pages sample
 

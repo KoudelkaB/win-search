@@ -13,16 +13,23 @@ namespace search.Models
         // A window needs one ID per indexed row. Keep one buffer across worker
         // threads instead of retaining a rounded-up ArrayPool bucket per thread.
         // Overlapping queries take exclusive ownership of separate arrays.
-        int[] windowIds;
-
-        int[] TakeWindowIds(int capacity)
+        sealed class WindowBuffers(int capacity)
         {
-            var ids = Interlocked.Exchange(ref windowIds, null);
-            if (ids != null && ids.Length >= capacity && ids.Length / 2 <= capacity) return ids;
+            public readonly int[] Ids = GC.AllocateUninitializedArray<int>(capacity);
+            public readonly SearchModel.ScalarBuffers Scalars = new();
+        }
+
+        WindowBuffers windowBuffers;
+
+        WindowBuffers TakeWindowBuffers(int capacity)
+        {
+            var buffers = Interlocked.Exchange(ref windowBuffers, null);
+            if (buffers != null && buffers.Ids.Length >= capacity && buffers.Ids.Length / 2 <= capacity)
+                return buffers;
             // Leave room for live additions without resizing on every new file.
             int spare = Math.Min(8192, capacity / 16);
             if (capacity > Array.MaxLength - spare) spare = 0;
-            return GC.AllocateUninitializedArray<int>(capacity + spare);
+            return new WindowBuffers(capacity + spare);
         }
 
         // Capture the bases and their live overlays once, exactly as FilterSnapshot
@@ -38,10 +45,10 @@ namespace search.Models
             if (!Array.Exists(snapshot, s => s.Base.Packed != null)) return false;
             var sources = snapshot.Select(s => (Shard: s, Changes: s.Delta.ToArray())).ToArray();
             int capacity = sources.Sum(s => checked(s.Shard.Base.Count + s.Changes.Length));
-            var ids = TakeWindowIds(capacity);
+            var buffers = TakeWindowBuffers(capacity);
             try
             {
-                var query = new PackedQuery(ids, filter, canceled);
+                var query = new PackedQuery(buffers.Ids, filter, canceled);
                 foreach (var (shard, changes) in sources)
                 {
                     if (canceled()) return true;
@@ -67,10 +74,10 @@ namespace search.Models
                 }
                 if (canceled()) return true;
                 truncated = query.Count > limit;
-                window = query.Select(compare, sort, limit);
+                window = query.Select(compare, sort, limit, buffers.Scalars);
                 return true;
             }
-            finally { Interlocked.CompareExchange(ref windowIds, ids, null); }
+            finally { Interlocked.CompareExchange(ref windowBuffers, buffers, null); }
         }
 
         sealed class PackedQuery
@@ -186,7 +193,8 @@ namespace search.Models
                 }
             }
 
-            public List<INode> Select(Comparison<INode> compare, string sort, int limit)
+            public List<INode> Select(Comparison<INode> compare, string sort, int limit,
+                SearchModel.ScalarBuffers buffers)
             {
                 // Both comparison operands must be independent. No cursor may
                 // escape the synchronous comparison. Content ranks use the
@@ -205,7 +213,7 @@ namespace search.Models
                 }
                 var selected = compare == null ? new ArraySegment<int>(ids, 0, Math.Min(limit, count)).ToList()
                     : SearchModel.SelectTopCore<int>(new ArraySegment<int>(ids, 0, count), Compare,
-                        limit, canceled, ScalarKey(sort));
+                        limit, canceled, ScalarKey(sort), buffers);
                 if (selected == null || canceled()) return null;
                 var result = new List<INode>(selected.Count);
                 if (selected.Count < 4096)

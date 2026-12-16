@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace search.Models
@@ -123,8 +124,15 @@ namespace search.Models
             {
                 var c = a.PathParent is { } x && b.PathParent is { } y
                     ? Compare(x, y) : CompareCursors(Cursor.Folder(a), Cursor.Folder(b));
-                return c != 0 ? c : a.NameSpan.CompareTo(b.NameSpan, NameOrder);
+                return c != 0 ? c : CompareNames(a, b);
             });
+
+        internal static int CompareNames(INode a, INode b)
+            => NeedsBuffer(a) || NeedsBuffer(b)
+                ? Cursor.CompareBuffered(Cursor.Leaf(a), Cursor.Leaf(b), NameOrder)
+                : a.NameSpan.CompareTo(b.NameSpan, NameOrder);
+
+        static bool NeedsBuffer(INode node) => OperatingSystem.IsLinux() && node is PackedFile { NeedsNameBuffer: true };
 
         /// <summary>
         /// Filesystem root of a node without materializing a chained MFT path.
@@ -183,7 +191,7 @@ namespace search.Models
             if (dx == 0) return x.Span.CompareTo(y.Span, ComponentOrder);
 
             var parents = CompareAligned(x.Up(), dx - 1, y.Up(), dy - 1);
-            return parents != 0 ? parents : x.Span.CompareTo(y.Span, ComponentOrder);
+            return parents != 0 ? parents : x.CompareSegment(y);
         }
 
         /// <summary>
@@ -201,7 +209,7 @@ namespace search.Models
                 if (x.SameAs(y)) return true;
                 bool xb = x.IsBase, yb = y.IsBase;
                 if (xb || yb) return xb && yb && x.Span.Equals(y.Span, PathText.Comparison);
-                if (!x.Span.Equals(y.Span, PathText.Comparison)) return false;
+                if (!x.SegmentEquals(y)) return false;
                 x = x.Up();
                 y = y.Up();
             }
@@ -354,14 +362,25 @@ namespace search.Models
         /// complete ancestor chain independently for every one of millions of records.
         /// </summary>
         internal static int ComputeChildPathHash(INode parent, ReadOnlySpan<char> name)
+            => (int)HashChars(ChildPrefixHash(parent), name);
+
+        internal static uint ChildPrefixHash(INode parent)
         {
-            if (parent == null) return (int)HashChars(FnvSeed, name);
+            if (parent == null) return FnvSeed;
             var hash = parent.TryGetPathHash(out var cached)
                 ? (uint)cached : HashUp(parent, MaxWalk).Hash;
             var tail = parent.PathParent == null ? parent.FullName : parent.Name;
             if (string.IsNullOrEmpty(tail) || tail[^1] != PathText.Sep)
                 hash = (hash ^ PathText.Sep) * FnvPrime;
-            return (int)HashChars(hash, name);
+            return hash;
+        }
+
+        // Case-sensitive Linux paths only. ASCII bytes equal their UTF-16 code units.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        internal static int HashAsciiLeaf(uint hash, ReadOnlySpan<byte> name)
+        {
+            foreach (byte value in name) hash = (hash ^ value) * FnvPrime;
+            return (int)hash;
         }
 
         static (uint Hash, char Last) HashUp(INode n, int budget)
@@ -380,10 +399,17 @@ namespace search.Models
             return (HashChars(hash, name), name.Length > 0 ? name[^1] : last);
         }
 
-        static uint HashChars(uint hash, ReadOnlySpan<char> s)
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        internal static uint HashChars(uint hash, ReadOnlySpan<char> s)
         {
-            foreach (var c in s)
-                hash = (hash ^ (PathText.IgnoreCase ? char.ToUpperInvariant(c) : c)) * FnvPrime;
+            if (PathText.IgnoreCase)
+            {
+                foreach (var c in s) hash = (hash ^ char.ToUpperInvariant(c)) * FnvPrime;
+            }
+            else
+            {
+                foreach (var c in s) hash = (hash ^ c) * FnvPrime;
+            }
             return hash;
         }
 
@@ -460,6 +486,25 @@ namespace search.Models
             }
 
             public bool IsBase => node == null && (firstSep < 0 || end <= firstSep + 1);
+
+            public static Cursor Leaf(INode node) => new(node, 0);
+
+            public int CompareSegment(Cursor other) => NeedsBuffer(node) || NeedsBuffer(other.node)
+                ? CompareBuffered(this, other, ComponentOrder) : Span.CompareTo(other.Span, ComponentOrder);
+
+            public bool SegmentEquals(Cursor other) => NeedsBuffer(node) || NeedsBuffer(other.node)
+                ? CompareBuffered(this, other, PathText.Comparison) == 0 : Span.Equals(other.Span, PathText.Comparison);
+
+            // Lookups and sorts of published rows use shared views. Use independent
+            // local buffers for their ASCII leaves, without allocating strings.
+            public static int CompareBuffered(Cursor a, Cursor b, StringComparison order)
+            {
+                Span<char> left = stackalloc char[PackedRows.NameBufferSize];
+                Span<char> right = stackalloc char[PackedRows.NameBufferSize];
+                var x = a.node is PackedFile fileA ? fileA.ReadName(left) : a.Span;
+                var y = b.node is PackedFile fileB ? fileB.ReadName(right) : b.Span;
+                return x.CompareTo(y, order);
+            }
 
             public ReadOnlySpan<char> Span
             {

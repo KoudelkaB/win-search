@@ -231,7 +231,7 @@ namespace search
         long OldestEventAgeMs,
         long RefreshDurationMs,
         double CpuCores,
-        long PrivateMemoryBytes,
+        long DisplayMemoryBytes,
         string QueueRoot,
         int QueueRootDepth);
 
@@ -277,6 +277,7 @@ namespace search
         public long GridApplyMs { get; init; }
         public double CpuCores { get; init; }
         public long PrivateMb { get; init; }
+        public long WorkingSetMb { get; init; }
         public long PrivateDeltaMb { get; init; }
         public long HeapMb { get; init; }
         public double AllocMbSec { get; init; }
@@ -702,6 +703,9 @@ namespace search
             var cpuCores = Math.Max(0, cpuTicks - lastCpuTicks) / (double)TimeSpan.TicksPerMillisecond / elapsed;
             lastCpuTicks = cpuTicks;
             var privateBytes = process.PrivateMemorySize64;
+            // Linux private bytes include unused stack reservations (often 8 MiB
+            // per worker). Report resident RAM in the UI and log both metrics.
+            var workingSet = process.WorkingSet64;
             UpdateMemoryBaseline(privateBytes, work.Loading);
 
             var allocated = GC.GetTotalAllocatedBytes(false);
@@ -793,6 +797,7 @@ namespace search
                 GridApplyMs = sampledGridApply,
                 CpuCores = Math.Round(cpuCores, 3),
                 PrivateMb = privateBytes / (1024 * 1024),
+                WorkingSetMb = workingSet / (1024 * 1024),
                 PrivateDeltaMb = baselinePrivateBytes == 0 ? 0 : (privateBytes - baselinePrivateBytes) / (1024 * 1024),
                 HeapMb = GC.GetTotalMemory(false) / (1024 * 1024),
                 AllocMbSec = Math.Round(allocationRate, 3),
@@ -860,7 +865,8 @@ namespace search
             var displayLatency = smoothedDisplayLatency;
             QueuePublish(new LiveUpdateHealthSnapshot(current, reason, displayLatency,
                 dispatcherDelay, reflectionLatency, fs.QueueDepth, fs.OldestEventAgeMs,
-                refreshMs, cpuCores, privateBytes, fs.SlowestRoot, fs.SlowestQueueDepth));
+                refreshMs, cpuCores, OperatingSystem.IsLinux() ? workingSet : privateBytes,
+                fs.SlowestRoot, fs.SlowestQueueDepth));
 
             if (current == LiveUpdateHealthState.Suspended && !episodeActive)
             {

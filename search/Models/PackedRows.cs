@@ -14,6 +14,8 @@ namespace search.Models
     internal sealed class PackedRows : IReadOnlyList<INode>
     {
         internal const int Capacity = 1024;
+        // Linux file components normally fit in NAME_MAX bytes.
+        internal const int NameBufferSize = 255;
 
         internal struct Entry
         {
@@ -46,6 +48,7 @@ namespace search.Models
             internal string[] MftNames;
             readonly int firstRecord;
             char[] text = Array.Empty<char>();
+            byte[] ascii;
             int used;
             internal int First, Count;
             const int GroupSize = 32;
@@ -121,11 +124,34 @@ namespace search.Models
                 text = next;
             }
 
-            internal ReadOnlySpan<char> Name(int i)
+            internal int NameLength(int i)
+            {
+                if (MftNames != null) return MftNames[i].Length;
+                int end = i + 1 == Count ? used : Entries[i + 1].Start;
+                return end - Entries[i].Start;
+            }
+
+            internal bool AsciiNames => ascii != null;
+
+            internal ReadOnlySpan<char> Name(int i, Span<char> scratch)
             {
                 if (MftNames != null) return MftNames[i];
-                int end = i + 1 == Count ? used : Entries[i + 1].Start;
-                return text.AsSpan(Entries[i].Start, end - Entries[i].Start);
+                int start = Entries[i].Start;
+                int length = NameLength(i);
+                if (ascii == null) return text.AsSpan(start, length);
+                if (scratch.Length < length) return NameString(i);
+                Encoding.ASCII.GetChars(ascii.AsSpan(start, length), scratch);
+                return scratch[..length];
+            }
+
+            internal string NameString(int i) => MftNames?[i] ?? (ascii == null
+                ? new string(text, Entries[i].Start, NameLength(i))
+                : Encoding.ASCII.GetString(ascii, Entries[i].Start, NameLength(i)));
+
+            internal void CopyNameTo(int i, Span<char> target)
+            {
+                if (ascii != null) Encoding.ASCII.GetChars(ascii.AsSpan(Entries[i].Start, target.Length), target);
+                else Name(i, default).CopyTo(target);
             }
 
             internal FileNode Folder(int slot) => folders[slot];
@@ -133,6 +159,7 @@ namespace search.Models
             internal void Link(int from, int to, FileNode parent)
             {
                 int slot = -1;
+                uint prefix = NodePath.ChildPrefixHash(parent);
                 for (int i = from; i < to; i++)
                 {
                     ref var entry = ref Entries[i];
@@ -148,7 +175,10 @@ namespace search.Models
                         folders.Add(parent);
                     }
                     entry.Parent = slot;
-                    entry.Hash = NodePath.ComputeChildPathHash(parent, Name(i));
+                    int length = NameLength(i);
+                    entry.Hash = ascii == null
+                        ? (int)NodePath.HashChars(prefix, text.AsSpan(entry.Start, length))
+                        : NodePath.HashAsciiLeaf(prefix, ascii.AsSpan(entry.Start, length));
                 }
             }
 
@@ -167,7 +197,16 @@ namespace search.Models
                 if (Count < Capacity) Array.Resize(ref Entries, Count);
                 if (text.Length == 0) return;
                 var buffer = text;
-                text = buffer.AsSpan(0, used).ToArray();
+                // ASCII has identical byte and UTF-16 offsets. Keep mixed pages
+                // in UTF-16 so even supplementary characters remain direct slices.
+                var names = buffer.AsSpan(0, used);
+                if (OperatingSystem.IsLinux() && Ascii.IsValid(names))
+                {
+                    ascii = GC.AllocateUninitializedArray<byte>(used);
+                    Encoding.ASCII.GetBytes(names, ascii);
+                    text = Array.Empty<char>();
+                }
+                else text = names.ToArray();
                 ArrayPool<char>.Shared.Return(buffer);
             }
 
@@ -310,11 +349,13 @@ namespace search.Models
         int index;
         // Strong back-reference while anyone retains this view. The isolated
         // cycle is collectible when the last external holder releases it.
-        readonly PackedFile[] group;
-        internal PackedFile() { }
+        // Only private query cursors have scratch space. Published views must
+        // be safe to read concurrently, so their group never shares a buffer.
+        readonly object groupOrScratch;
+        internal PackedFile() => groupOrScratch = OperatingSystem.IsLinux() ? new char[PackedRows.NameBufferSize] : null;
         internal PackedFile(PackedRows.Page page, int index, PackedFile[] group)
         {
-            this.group = group;
+            groupOrScratch = group;
             At(page, index);
         }
 
@@ -329,8 +370,10 @@ namespace search.Models
         FileNode Parent => page.Folder(Data.Parent);
         public override INode PathParent => Parent;
         public override ulong Frn => page.Frn(index);
-        public override string Name => page.MftNames?[index] ?? NameSpan.ToString();
-        internal override ReadOnlySpan<char> NameSpan => page.Name(index);
+        public override string Name => page.NameString(index);
+        internal override ReadOnlySpan<char> NameSpan => page.Name(index, groupOrScratch as char[]);
+        internal bool NeedsNameBuffer => page.AsciiNames && groupOrScratch is not char[];
+        internal ReadOnlySpan<char> ReadName(Span<char> scratch) => page.Name(index, scratch);
         public override string ParentName => Parent.Name;
         internal override ReadOnlySpan<char> ParentNameSpan => Parent.NameSpan;
         public override string Folder => Parent.FullName;
@@ -338,17 +381,16 @@ namespace search.Models
         public override ulong Size { get => Data.Size; protected set => Data.Size = value; }
         public override DateTime LastChangeTime { get => Data.Modified; protected set => Data.Modified = value; }
         internal override bool TryGetPathHash(out int hash) { hash = Data.Hash; return true; }
-        internal int PathLength => Parent.ChildPrefixLength + NameSpan.Length;
+        internal int PathLength => Parent.ChildPrefixLength + page.NameLength(index);
 
         internal void CopyPathTo(Span<char> target)
         {
             var parent = Parent;
-            var name = NameSpan;
-            int prefix = target.Length - name.Length;
+            int prefix = target.Length - page.NameLength(index);
             int length = parent.PathLength;
             parent.CopyPathTo(target[..length]);
             if (prefix > length) target[length] = PathText.Sep;
-            name.CopyTo(target[prefix..]);
+            page.CopyNameTo(index, target[prefix..]);
         }
 
         public override string FullName => string.Create(PathLength, this,

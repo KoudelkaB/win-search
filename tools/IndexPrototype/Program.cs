@@ -6,18 +6,24 @@ using search.Models;
 
 CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("cs-CZ");
 bool pages = args.FirstOrDefault() == "--pages";
+bool live = args.FirstOrDefault() == "--pages-live";
 bool scattered = args.FirstOrDefault() == "--mft-scattered";
 bool mft = scattered || args.FirstOrDefault() == "--mft";
-if (pages || mft) args = args[1..];
+if (pages || live || mft) args = args[1..];
 if (args.Length > 2 || args.Any(s => !int.TryParse(s, out int n) || n < 1))
 {
-    Console.Error.WriteLine("Usage: IndexPrototype [--pages|--mft|--mft-scattered] [folders] [rounds]");
+    Console.Error.WriteLine("Usage: IndexPrototype [--pages|--pages-live|--mft|--mft-scattered] [folders] [rounds]");
     return 2;
 }
 
 int folders = args.Length > 0 ? int.Parse(args[0]) : 200_000;
 int rounds = args.Length > 1 ? int.Parse(args[1]) : 7;
 Console.WriteLine($".NET {Environment.Version}, {Environment.ProcessorCount} CPUs, {CultureInfo.CurrentCulture}");
+if (live)
+{
+    RunLive(new Corpus(folders, asciiLeaves: true), rounds);
+    return 0;
+}
 if (mft)
 {
     MftBenchmark.Run(Math.Min(folders, 5000), 1, false, scattered);
@@ -34,6 +40,43 @@ static long LiveBytes()
 {
     GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
     return GC.GetTotalMemory(false);
+}
+
+static void RunLive(Corpus source, int rounds)
+{
+    const double mib = 1048576d;
+    var before = LiveBytes();
+    var watch = Stopwatch.StartNew();
+    var index = PageIndex.Build(source, linkAfterSeal: true);
+    watch.Stop();
+    Console.WriteLine($"{source.Count:N0} rows, build {watch.Elapsed.TotalMilliseconds:F1} ms, index {(LiveBytes() - before) / mib:F1} MiB");
+    var filter = new NodeFilter("");
+    var path = Path.Join(Corpus.Root, "live.txt");
+    var times = new double[rounds];
+    List<INode> window = null;
+    long start = 0;
+    for (int i = 0; i <= rounds; i++)
+    {
+        var node = FileNode.Create(path, new NodeMetadataSnapshot(false, (ulong)i, DateTime.MaxValue.AddTicks(-i)));
+        index[path] = node;
+        watch.Restart();
+        if (!index.TryPackedWindow(filter, static (a, b) => b.LastChangeTime.CompareTo(a.LastChangeTime),
+            "+LastChangeTime", SearchModel.MaterializedWindowLimit, static () => false, out window, out _)
+            || !ReferenceEquals(window[0], node)) throw new Exception("Stale grid after a file update");
+        watch.Stop();
+        if (i > 0) times[i - 1] = watch.Elapsed.TotalMilliseconds;
+        else
+        {
+            Console.WriteLine($"With first window {(LiveBytes() - before) / mib:F1} MiB");
+            start = GC.GetTotalAllocatedBytes(true);
+        }
+    }
+    var allocated = GC.GetTotalAllocatedBytes(true) - start;
+    Array.Sort(times);
+    Console.WriteLine($"{rounds} refreshes, median {times[rounds / 2]:F1} ms, allocated {allocated / mib / rounds:F2} MiB/refresh, retained {(LiveBytes() - before) / mib:F1} MiB");
+    GC.KeepAlive(window);
+    GC.KeepAlive(index);
+    GC.KeepAlive(source);
 }
 
 [MethodImpl(MethodImplOptions.NoInlining)]

@@ -1028,7 +1028,7 @@ namespace search.Models
                 snapshot.DisplayLatencyMs, snapshot.DispatcherDelayMs,
                 snapshot.ReflectionLatencyMs, queue, snapshot.OldestEventAgeMs,
                 snapshot.RefreshDurationMs, snapshot.CpuCores,
-                snapshot.PrivateMemoryBytes / (1024d * 1024));
+                snapshot.DisplayMemoryBytes / (1024d * 1024));
         }
 
         async Task<bool> CatchUpLiveGrid()
@@ -1471,7 +1471,7 @@ namespace search.Models
         /// same rule - see <see cref="NodePath.NameOrder"/>.
         /// </summary>
         internal static int CompareNames(INode a, INode b)
-            => a.NameSpan.CompareTo(b.NameSpan, NodePath.NameOrder);
+            => NodePath.CompareNames(a, b);
 
         int FoundRank(INode x) => FoundIn(x) switch { true => 1, false => 2, null => x.IsDirectory ? 4 : 3 };
 
@@ -1648,7 +1648,7 @@ namespace search.Models
         // A packed query sorts four-byte row IDs with the same bounded
         // selection algorithm as a conventional list of node references.
         internal static List<T> SelectTopCore<T>(IEnumerable<T> src, Comparison<T> compare, int limit,
-            Func<bool> IsCanceled, Func<T, ulong> scalarKey)
+            Func<bool> IsCanceled, Func<T, ulong> scalarKey, ScalarBuffers buffers = null)
         {
             if (IsCanceled?.Invoke() == true) return null;
             if (limit <= 0) return new();
@@ -1666,7 +1666,7 @@ namespace search.Models
             {
                 //Scalar keys (sizes, dates) sweep and sort densely: one node touch per node,
                 //no delegate comparison, no pointer chasing across the heap in the sort phase
-                if (scalarKey != null && ScalarTop(all, scalarKey, limit, IsCanceled) is { } top)
+                if (scalarKey != null && ScalarTop(all, scalarKey, limit, IsCanceled, buffers) is { } top)
                     return top;
                 if (IsCanceled?.Invoke() == true) return null;
                 var candidates = ThresholdCandidates(all, compare, limit, IsCanceled);
@@ -1703,12 +1703,33 @@ namespace search.Models
             return sort[0] == '+' ? n => ulong.MaxValue - key(n) : key;
         }
 
+        // The packed window lends these arrays to one query at a time. No node
+        // references survive a refresh. Only the freshly written prefixes are read.
+        internal sealed class ScalarBuffers
+        {
+            ulong[] keys;
+            int[] positions, ties;
+
+            public (ulong[], int[], int[]) Prepare(int cap, int limit)
+            {
+                if (keys == null || keys.Length < cap)
+                {
+                    keys = GC.AllocateUninitializedArray<ulong>(cap);
+                    positions = GC.AllocateUninitializedArray<int>(cap);
+                }
+                if (ties == null || ties.Length < limit)
+                    ties = GC.AllocateUninitializedArray<int>(limit);
+                return (keys, positions, ties);
+            }
+        }
+
         /// <summary>
         /// Sort only rows strictly better than the sampled threshold. At most limit
         /// ties can ever be needed, even when millions of files have Count = 1.
         /// An unlucky sample still falls back to the exact comparer-based paths.
         /// </summary>
-        static List<T> ScalarTop<T>(IReadOnlyList<T> all, Func<T, ulong> key, int limit, Func<bool> IsCanceled)
+        static List<T> ScalarTop<T>(IReadOnlyList<T> all, Func<T, ulong> key, int limit, Func<bool> IsCanceled,
+            ScalarBuffers buffers)
         {
             var stride = Math.Max(1, all.Count >> 12);
             var sample = new List<ulong>(all.Count / stride + 1);
@@ -1718,9 +1739,7 @@ namespace search.Models
             var threshold = sample[at];
 
             int cap = (int)Math.Min(all.Count, 3L * limit + 1024);
-            var keys = GC.AllocateUninitializedArray<ulong>(cap);
-            var positions = GC.AllocateUninitializedArray<int>(cap);
-            var ties = GC.AllocateUninitializedArray<int>(limit);
+            var (keys, positions, ties) = (buffers ?? new ScalarBuffers()).Prepare(cap, limit);
             int better = 0, tied = 0;
             const int batch = 2048;
             var sweep = Parallel.For(0, (all.Count - 1) / batch + 1, (block, state) =>

@@ -304,7 +304,7 @@ namespace search.Models
                     previous = folder;
                     parentMatches = MatchesPath(component, folder, 1);
                 }
-                return parentMatches || component.Matches(page.Name(i));
+                return parentMatches || component.Matches(cursor.At(page, i).NameSpan);
             }
         }
 

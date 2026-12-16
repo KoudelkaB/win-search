@@ -13,7 +13,7 @@ internal sealed class Corpus
     public int Count => ends.Length;
     public int Bytes => utf8.Length;
 
-    public Corpus(int folders)
+    public Corpus(int folders, bool asciiLeaves = false)
     {
         ends = new int[checked(1 + folders * 25)];
         using var buffer = new MemoryStream(checked(Count * 24));
@@ -25,7 +25,8 @@ internal sealed class Corpus
             Write(dir, $"složka-{unchecked((uint)d * 2654435761u):x8}");
             for (int j = 1; j <= 24; j++)
                 Write(dir + j, j % 2 == 0 ? $"example-data-file-{j:000}.js"
-                    : j == 1 ? $"Příloha-{d:000000}-📄.txt" : $"module-{d:000000}-{j:00}.js");
+                    : j != 1 ? $"module-{d:000000}-{j:00}.js"
+                    : asciiLeaves ? $"Priloha-{d:000000}-XX.txt" : $"Příloha-{d:000000}-📄.txt");
         }
         utf8 = buffer.ToArray();
 
@@ -63,7 +64,7 @@ internal sealed class Corpus
 // isolates storage and querying from transport and the directory walk.
 internal static class PageIndex
 {
-    public static DriveNodeIndex Build(Corpus source)
+    public static DriveNodeIndex Build(Corpus source, bool linkAfterSeal = false)
     {
         var rows = new PackedRows.Builder();
         var folders = new FileNode[(source.Count - 1) / 25 + 1];
@@ -82,10 +83,14 @@ internal static class PageIndex
                 rows.AddFile(source.Name(j), metadata);
                 dir.AddSize(metadata.Size);
             }
-            rows.Link(i + 1, 24, dir);
+            if (!linkAfterSeal) rows.Link(i + 1, 24, dir);
             dir.AddCountDelta(24);
         }
         rows.Seal();
+        // The Linux service finishes decoding before parent folders are known.
+        if (linkAfterSeal)
+            for (int d = 1; d < folders.Length; d++)
+                rows.Link(2 + (d - 1) * 25, 24, folders[d]);
         for (int d = folders.Length - 1; d > 0; d--)
         {
             var dir = folders[d];

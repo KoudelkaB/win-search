@@ -63,6 +63,77 @@ namespace search.Tests
         }
 
         [Fact]
+        public void AsciiAndMixedPagesKeepExactNamesAcrossLinksFiltersAndConcurrentReads()
+        {
+            var path = Path.Join(Root, "přílohy");
+            var dir = FileNode.Create(path, new NodeMetadataSnapshot(true, 0, default));
+            var chunk = new PackedRows.Builder();
+            var names = Enumerable.Range(0, PackedRows.Capacity + 3)
+                .Select(i => $"File-{i:D4}.txt").ToArray();
+            names[2] = new string('A', 255);
+            names[3] = new string('b', 300);
+            names[^2] = Name(99);
+            foreach (var name in names)
+                chunk.AddFile(Encoding.UTF8.GetBytes(name), new NodeMetadataSnapshot(false, 10, default));
+            chunk.Seal();
+            chunk.Link(0, names.Length, dir);
+            var rows = new PackedRows(new[] { chunk });
+            Assert.Equal(OperatingSystem.IsLinux(), rows.Pages[0].AsciiNames);
+            Assert.False(rows.Pages[1].AsciiNames);
+            var index = new DriveNodeIndex();
+            index.ReplaceDrive(path, DriveNodeIndex.PrepareDrive(rows, cancellationToken: TestContext.Current.CancellationToken));
+
+            var cursor = new PackedFile();
+            for (int i = 0; i < names.Length; i++)
+            {
+                var full = Path.Join(path, names[i]);
+                Assert.True(rows.Read(i, cursor).NameSpan.SequenceEqual(names[i]));
+                Assert.Equal(names[i], rows[i].Name);
+                Assert.Equal(full, rows[i].FullName);
+                Assert.Same(rows[i], index[full]);
+                Assert.Equal(NodePath.KeyHashCode(full), NodePath.KeyHashCode(rows[i]));
+                Assert.Equal(0, NodePath.Compare(rows[i], FileNode.Create(full, NodeMetadataSnapshot.From(rows[i]))));
+            }
+            Parallel.For(0, 1000, i =>
+            {
+                var n = rows[i % 4];
+                Assert.True(n.NameSpan.SequenceEqual(names[i % 4]));
+                Assert.Equal(Path.Join(path, names[i % 4]), n.FullName);
+            });
+            foreach (var term in new[] { "fiLE-", "žluť", "0001" + new string(Path.DirectorySeparatorChar, 2) })
+            {
+                var filter = new NodeFilter(term);
+                Assert.True(index.TryPackedWindow(filter, SearchModel.CompareNames, "+Name", 60,
+                    () => false, out var actual, out _));
+                Assert.Equal(rows.Where(filter.Matches).Order(Comparer<INode>.Create(SearchModel.CompareNames))
+                    .Take(60), actual);
+            }
+        }
+
+        [Fact]
+        public void RepeatedNumericRefreshesUseOnlyCurrentKeysPositionsAndTies()
+        {
+            var index = new DriveNodeIndex();
+            var rows = Rows(Root, 4096);
+            index.ReplaceDrive(Root, DriveNodeIndex.PrepareDrive(rows, cancellationToken: TestContext.Current.CancellationToken));
+            var path = Path.Join(Root, "live.txt");
+            foreach (var limit in new[] { 100, 10, 500, 60 })
+            {
+                var live = FileNode.Create(path, new NodeMetadataSnapshot(false, (ulong)(limit + 5000), default));
+                index[path] = live;
+                foreach (var sort in new[] { "+Size", "-Count", "-Size" })
+                {
+                    var key = SearchModel.SortScalarKey(sort);
+                    Assert.True(index.TryPackedWindow(new NodeFilter(""), (a, b) => key(a).CompareTo(key(b)),
+                        sort, limit, () => false, out var result, out _));
+                    Assert.Equal(rows.Append(live).Select(key).Order().Take(limit), result.Select(key));
+                    Assert.Equal(limit, result.Distinct().Count());
+                    if (sort == "+Size") Assert.Same(live, result[0]);
+                }
+            }
+        }
+
+        [Fact]
         public void ConcurrentReadersShareOneViewAndMetadataSurvivesItsCollection()
         {
             var rows = Rows(Root, 1);
