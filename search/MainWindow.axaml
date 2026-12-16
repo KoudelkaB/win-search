@@ -274,7 +274,7 @@
                             <DataTemplate>
                                 <!-- ##0 so a real zero-byte file shows "0" - the all-# format rendered it
                                      as an empty cell, indistinguishable from a missing value -->
-                                <TextBlock Classes="cell" Text="{Binding Size, StringFormat='{}{0:### ### ### ##0}'}"
+                                <TextBlock Classes="cell" Text="{Binding Size, StringFormat='{}{0:### ### ### ### ##0}'}"
                                            TextAlignment="Right" Foreground="{Binding $parent[DataGridRow].Foreground}"/>
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
