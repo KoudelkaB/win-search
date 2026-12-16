@@ -76,10 +76,13 @@ namespace search.Tests
         [Fact]
         public void OrdinaryPathNodesDoNotPayForRareNtfsIdentities()
         {
-            Assert.Equal(48, RuntimeObjectSize(typeof(FileNode)));
-            Assert.Equal(56, RuntimeObjectSize(typeof(FrnFileNode)));
-            Assert.Equal(56, RuntimeObjectSize(typeof(DirectoryFileNode)));
-            Assert.Equal(64, RuntimeObjectSize(typeof(FrnDirectoryFileNode)));
+            // x64: object header, path and parent references, size, timestamp, hash and attributes.
+            const int fileBytes = 56;
+            const int directoryBytes = fileBytes + sizeof(int) + sizeof(uint); // prefix length and count
+            Assert.Equal(fileBytes, RuntimeObjectSize(typeof(FileNode)));
+            Assert.Equal(fileBytes + sizeof(ulong), RuntimeObjectSize(typeof(FrnFileNode)));
+            Assert.Equal(directoryBytes, RuntimeObjectSize(typeof(DirectoryFileNode)));
+            Assert.Equal(directoryBytes + sizeof(ulong), RuntimeObjectSize(typeof(FrnDirectoryFileNode)));
             Assert.Equal(24, Unsafe.SizeOf<NodeMetadataSnapshot>());
         }
 
